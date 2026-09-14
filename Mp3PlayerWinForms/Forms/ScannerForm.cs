@@ -1,8 +1,11 @@
 ﻿using System;
 using XP3.Data;
+using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using XP3.Models;
 using XP3.Services;
+using System.Text;
 using System.Windows.Forms;
 using System.Threading.Tasks;
 
@@ -12,27 +15,44 @@ namespace XP3.Forms
     {
         private FolderScannerService _scanner;
         private readonly TrackRepository _trackRepo;
+        private List<Pais> _paises = new List<Pais>();
+        private bool _aplicandoAutocomplete;
+
+        public int UltimasMusicasInseridas => _scanner?.UltimasMusicasInseridas ?? 0;
+        public IReadOnlyList<int> UltimosTrackIdsInseridos => _scanner?.UltimosTrackIdsInseridos ?? Array.Empty<int>();
 
         public ScannerForm()
         {
             InitializeComponent();
             _trackRepo = new TrackRepository();
             _scanner = new FolderScannerService();
-            CarregarPaises();
+            cmbPais.TextUpdate += cmbPais_TextUpdate;
+            CarregarPaises(true);
         }
 
-        private void CarregarPaises()
+        private void CarregarPaises(bool limparTexto)
         {
             if (cmbPais == null) return;
 
-            var paises = _trackRepo.GetAllPaises();
+            string textoAtual = cmbPais.Text;
+            _paises = _trackRepo.GetAllPaises();
+            _paises.Sort(CompararPaisesParaSugestao);
+
+            var sugestoes = new AutoCompleteStringCollection();
+            foreach (Pais pais in _paises)
+            {
+                sugestoes.Add(pais.Nome);
+            }
 
             cmbPais.DisplayMember = "Nome";
             cmbPais.ValueMember = "Id";
             cmbPais.DataSource = null;
-            cmbPais.DataSource = paises;
+            cmbPais.DataSource = _paises;
+            cmbPais.AutoCompleteMode = AutoCompleteMode.SuggestAppend;
+            cmbPais.AutoCompleteSource = AutoCompleteSource.CustomSource;
+            cmbPais.AutoCompleteCustomSource = sugestoes;
             cmbPais.SelectedIndex = -1;
-            cmbPais.Text = string.Empty;
+            cmbPais.Text = limparTexto ? string.Empty : textoAtual;
             cmbPais.DropDownStyle = ComboBoxStyle.DropDown;
         }
 
@@ -44,7 +64,87 @@ namespace XP3.Forms
                 return null;
             }
 
-            return _trackRepo.GetOrInsertPais(texto);
+            int paisId = _trackRepo.GetOrInsertPais(texto);
+
+            // The in-memory source is refreshed after persistence, never per keystroke.
+            CarregarPaises(false);
+            return paisId;
+        }
+
+        private void cmbPais_TextUpdate(object sender, EventArgs e)
+        {
+            if (_aplicandoAutocomplete)
+            {
+                return;
+            }
+
+            string textoDigitado = cmbPais.Text;
+            Pais sugestao = EncontrarPaisPorPrefixo(textoDigitado);
+            if (sugestao == null || sugestao.Nome.Length <= textoDigitado.Length ||
+                string.Equals(sugestao.Nome, textoDigitado, StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            _aplicandoAutocomplete = true;
+            try
+            {
+                cmbPais.Text = sugestao.Nome;
+                cmbPais.SelectionStart = textoDigitado.Length;
+                cmbPais.SelectionLength = sugestao.Nome.Length - textoDigitado.Length;
+                cmbPais.DroppedDown = true;
+            }
+            finally
+            {
+                _aplicandoAutocomplete = false;
+            }
+        }
+
+        private Pais EncontrarPaisPorPrefixo(string texto)
+        {
+            string prefixo = NormalizarParaComparacao(texto);
+            if (prefixo.Length == 0)
+            {
+                return null;
+            }
+
+            foreach (Pais pais in _paises)
+            {
+                if (NormalizarParaComparacao(pais.Nome).StartsWith(prefixo, StringComparison.OrdinalIgnoreCase))
+                {
+                    return pais;
+                }
+            }
+
+            return null;
+        }
+
+        private static int CompararPaisesParaSugestao(Pais primeiro, Pais segundo)
+        {
+            int comparacao = string.Compare(
+                NormalizarParaComparacao(primeiro.Nome),
+                NormalizarParaComparacao(segundo.Nome),
+                StringComparison.OrdinalIgnoreCase);
+
+            return comparacao != 0
+                ? comparacao
+                : string.Compare(primeiro.Nome, segundo.Nome, StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static string NormalizarParaComparacao(string texto)
+        {
+            string decomposto = (texto ?? string.Empty).Trim().Normalize(NormalizationForm.FormD);
+            var resultado = new StringBuilder(decomposto.Length);
+
+            foreach (char caractere in decomposto)
+            {
+                if (CharUnicodeInfo.GetUnicodeCategory(caractere) != UnicodeCategory.NonSpacingMark)
+                {
+                    resultado.Append(caractere);
+                }
+            }
+
+            return resultado.ToString().Normalize(NormalizationForm.FormC);
         }
 
         private async void btnSelectFolder_Click(object sender, EventArgs e)

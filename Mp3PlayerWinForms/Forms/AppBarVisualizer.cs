@@ -129,6 +129,8 @@ namespace XP3.Forms
         // Avisa a janela principal que a AppBar vai fechar (devolve o visualizador).
         public event EventHandler AntesDeFechar;
 
+        public event EventHandler PausarMinimizarSolicitado;
+
         // Avisa a janela principal que a Visualização Full foi solicitada.
         public event EventHandler AbrirFullSolicitado;
 
@@ -347,6 +349,12 @@ namespace XP3.Forms
         // Etapa 7: [_] minimiza a AppBar sem fecha-la (apenas remove a area reservada).
         private void btnMinimizar_Click(object sender, EventArgs e)
         {
+            MinimizarAppBar();
+        }
+
+        private void btnPausarMinimizar_Click(object sender, EventArgs e)
+        {
+            PausarMinimizarSolicitado?.Invoke(this, EventArgs.Empty);
             MinimizarAppBar();
         }
 

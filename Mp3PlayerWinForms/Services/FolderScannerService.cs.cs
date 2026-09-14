@@ -1,5 +1,6 @@
 ﻿using Mp3PlayerWinForms.Services;
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -14,6 +15,10 @@ namespace XP3.Services
         private int _arquivosProcessados = 0;
         private StringBuilder _logFull = new StringBuilder();
 
+        public int UltimasMusicasInseridas { get; private set; }
+        public IReadOnlyList<int> UltimosTrackIdsInseridos => _ultimosTrackIdsInseridos;
+        private readonly List<int> _ultimosTrackIdsInseridos = new List<int>();
+
         public FolderScannerService()
         {
             _repo = new TrackRepository();
@@ -26,6 +31,8 @@ namespace XP3.Services
 
         public void ScanFolder(string folderPath, IProgress<int> progress, IProgress<string> log, int? paisId)
         {
+            UltimasMusicasInseridas = 0;
+            _ultimosTrackIdsInseridos.Clear();
             // Instanciamos o detector para usar durante a varredura
             var detector = new Services.SilenceDetector();
 
@@ -103,6 +110,8 @@ namespace XP3.Services
 
         public void ImportarEscanear(string pastaOrigem, string pastaBase, IProgress<int> progress, IProgress<string> log, int? paisId)
         {
+            UltimasMusicasInseridas = 0;
+            _ultimosTrackIdsInseridos.Clear();
             // Instanciamos o detector aqui para uso no loop
             var detector = new SilenceDetector();
 
@@ -274,6 +283,8 @@ namespace XP3.Services
 
                 int newTrackId = _repo.AddTrack(track);
                 _repo.AddTrackToPlaylist(playlistId, newTrackId);
+                UltimasMusicasInseridas++;
+                _ultimosTrackIdsInseridos.Add(newTrackId);
 
                 _logFull.AppendLine($"DB OK: {bandName} | {songTitle} | Cue: {cutIni}s-{cutFim}s");
             }

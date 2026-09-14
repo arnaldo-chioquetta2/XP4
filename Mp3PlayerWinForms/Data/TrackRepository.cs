@@ -17,6 +17,14 @@ namespace XP3.Data
         public int? ListaId { get; set; }
         public string ListaNome { get; set; }
     }
+    public class HistoricoMusicaIniciadaItem
+    {
+        public DateTime DataHora { get; set; }
+        public string DataHoraTexto { get; set; }
+        public int? ListaId { get; set; }
+        public string ListaNome { get; set; }
+        public string Origem { get; set; }
+    }
     public class TrackRepository
     {
         private static bool _youtubeColumnChecked = false;
@@ -30,6 +38,7 @@ namespace XP3.Data
         private static bool _maxVolColumnsChecked = false;
         private static bool _maxVolLegacyValuesChecked = false;
         private static bool _historicoMusicaTocadaChecked = false;
+        private static bool _historicoMusicaIniciadaChecked = false;
         private const double MaxVolInvalidLegacyThreshold = 10d;
 
         public TrackRepository()
@@ -45,6 +54,7 @@ namespace XP3.Data
             EnsureVideoColumn();
             EnsurePrefetsTable();
             EnsureHistoricoMusicaTocadaTable();
+            EnsureHistoricoMusicaIniciadaTable();
         }
 
         public string GetPlaylistName(int playlistId)
@@ -205,7 +215,7 @@ namespace XP3.Data
                     if (existingId != null)
                     {
                         // Se jÃ¡ existe, NÃƒO cria novo. Retorna o ID existente.
-                        Debug.WriteLine($"[REPO] Arquivo jÃ¡ existe no banco (ID {existingId}). Reutilizando.");
+                        Debug.WriteLine($"[REPO] Arquivo já existe no banco (ID {existingId}). Reutilizando.");
                         return Convert.ToInt32(existingId);
                     }
                 }
@@ -383,7 +393,7 @@ namespace XP3.Data
                             {
                                 var t = new Track();
                                 t.Id = reader.GetInt32(0);
-                                t.Title = reader.IsDBNull(1) ? "Sem TÃ­tulo" : reader.GetString(1);
+                                t.Title = reader.IsDBNull(1) ? "Sem Título" : reader.GetString(1);
                                 t.FilePath = reader.IsDBNull(2) ? "" : reader.GetString(2);
 
                                 // Tempo
@@ -482,7 +492,7 @@ namespace XP3.Data
                             {
                                 var t = new Track();
                                 t.Id = reader.GetInt32(0);
-                                t.Title = reader.IsDBNull(1) ? "Sem TÃ­tulo" : reader.GetString(1);
+                                t.Title = reader.IsDBNull(1) ? "Sem Título" : reader.GetString(1);
                                 t.FilePath = reader.IsDBNull(2) ? "" : reader.GetString(2);
 
                                 string tempoStr = reader.IsDBNull(3) ? "00:00:00" : reader.GetString(3);
@@ -653,7 +663,7 @@ namespace XP3.Data
                         cmd.Parameters.AddWithValue("@id", musicaId);
 
                         cmd.ExecuteNonQuery();
-                        System.Diagnostics.Debug.WriteLine($"[REPO] Cortes atualizados para MÃºsica ID {musicaId}: Ini={cutIni}, Fim={cutFim}");
+                        System.Diagnostics.Debug.WriteLine($"[REPO] Cortes atualizados para Música ID {musicaId}: Ini={cutIni}, Fim={cutFim}");
                     }
                 }
             }
@@ -707,23 +717,10 @@ namespace XP3.Data
             {
                 conn.Open();
 
-                double? minMaxVol = null;
-                using (var cmd = new SQLiteCommand(@"
-                    SELECT MIN(m.MaxVol)
-                    FROM Musica m
-                    INNER JOIN LisMus lm ON lm.Musica = m.ID
-                    WHERE lm.Lista = @listaId
-                      AND m.MaxVol IS NOT NULL
-                      AND m.MaxVol < @limiteInvalido", conn))
-                {
-                    cmd.Parameters.AddWithValue("@listaId", listaId);
-                    cmd.Parameters.AddWithValue("@limiteInvalido", MaxVolInvalidLegacyThreshold);
-                    var result = cmd.ExecuteScalar();
-                    if (result != null && result != DBNull.Value && double.TryParse(result.ToString(), out double parsed))
-                    {
-                        minMaxVol = NormalizarMaxVolNullable(parsed);
-                    }
-                }
+                // Etapa 46: a referencia de normalizacao da lista passou a ser a
+                // MEDIANA dos MaxVol validos (nivel tipico). Antes era MIN(MaxVol),
+                // o que fazia uma unica faixa quase muda atenuar a lista inteira.
+                double? minMaxVol = CalcularReferenciaNormalizacaoLista(conn, listaId);
 
                 using (var updateCmd = new SQLiteCommand("UPDATE Lista SET MinMaxVol = @valor WHERE ID = @listaId", conn))
                 {
@@ -732,6 +729,67 @@ namespace XP3.Data
                     updateCmd.ExecuteNonQuery();
                 }
             }
+        }
+
+        // Etapa 46: leitura sob demanda da referencia de normalizacao da lista.
+        // Nao depende do valor persistido em Lista.MinMaxVol (que pode estar
+        // desatualizado ou guardar o valor antigo MIN de versoes anteriores).
+        public double? ObterReferenciaNormalizacaoLista(int listaId)
+        {
+            if (listaId <= 0) return null;
+
+            using (var conn = Database.GetConnection())
+            {
+                conn.Open();
+                return CalcularReferenciaNormalizacaoLista(conn, listaId);
+            }
+        }
+
+        // Etapa 46: referencia de normalizacao = MEDIANA dos MaxVol validos da lista.
+        // Representa o nivel tipico da lista e e robusta contra outliers: uma faixa
+        // quase muda (ou uma medicao ruim) nao pode mais dominar a referencia.
+        private double? CalcularReferenciaNormalizacaoLista(SQLiteConnection conn, int listaId)
+        {
+            if (conn == null || listaId <= 0) return null;
+
+            var valores = new List<double>();
+
+            using (var cmd = new SQLiteCommand(@"
+                SELECT m.MaxVol
+                FROM Musica m
+                INNER JOIN LisMus lm ON lm.Musica = m.ID
+                WHERE lm.Lista = @listaId
+                  AND m.MaxVol IS NOT NULL
+                  AND m.MaxVol > 0
+                  AND m.MaxVol < @limiteInvalido", conn))
+            {
+                cmd.Parameters.AddWithValue("@listaId", listaId);
+                cmd.Parameters.AddWithValue("@limiteInvalido", MaxVolInvalidLegacyThreshold);
+
+                using (var reader = cmd.ExecuteReader())
+                {
+                    while (reader.Read())
+                    {
+                        if (reader.IsDBNull(0)) continue;
+
+                        double valor = Convert.ToDouble(reader.GetValue(0));
+                        if (double.IsNaN(valor) || double.IsInfinity(valor) || valor <= 0d) continue;
+                        if (valor >= MaxVolInvalidLegacyThreshold) continue;
+
+                        valores.Add(valor);
+                    }
+                }
+            }
+
+            if (valores.Count == 0) return null;
+
+            valores.Sort();
+            int meio = valores.Count / 2;
+            double mediana = (valores.Count % 2 == 1)
+                ? valores[meio]
+                : (valores[meio - 1] + valores[meio]) / 2d;
+
+            return NormalizarMaxVolNullable(mediana);
         }
 
         public double? ObterListaMinMaxVol(int listaId)
@@ -1040,6 +1098,63 @@ ON HistoricoMusicaTocada (Musica, DataHora, Lista);", conn))
             _historicoMusicaTocadaChecked = true;
         }
 
+        public void EnsureHistoricoMusicaIniciadaTable()
+        {
+            if (_historicoMusicaIniciadaChecked) return;
+
+            using (var conn = Database.GetConnection())
+            {
+                conn.Open();
+                using (var transaction = conn.BeginTransaction())
+                {
+                    using (var createTable = new SQLiteCommand(@"CREATE TABLE IF NOT EXISTS HistoricoMusicaIniciada (
+    ID INTEGER PRIMARY KEY AUTOINCREMENT,
+    Musica INTEGER NOT NULL,
+    DataHora TEXT NOT NULL,
+    Lista INTEGER NULL,
+    Origem TEXT NOT NULL
+);", conn, transaction))
+                    {
+                        createTable.ExecuteNonQuery();
+                    }
+
+                    using (var createIndex = new SQLiteCommand(@"CREATE INDEX IF NOT EXISTS IX_HistoricoMusicaIniciada_Musica_DataHora
+ON HistoricoMusicaIniciada (Musica, DataHora);", conn, transaction))
+                    {
+                        createIndex.ExecuteNonQuery();
+                    }
+
+                    using (var createIndex = new SQLiteCommand(@"CREATE INDEX IF NOT EXISTS IX_HistoricoMusicaIniciada_Musica_DataHora_Lista
+ON HistoricoMusicaIniciada (Musica, DataHora, Lista);", conn, transaction))
+                    {
+                        createIndex.ExecuteNonQuery();
+                    }
+
+                    using (var migrateLegacy = new SQLiteCommand(@"INSERT INTO HistoricoMusicaIniciada (Musica, DataHora, Lista, Origem)
+SELECT m.ID, TRIM(m.TocadoEmG), NULL, 'LEGACY_TOCADOEMG'
+FROM Musica m
+WHERE m.TocadoEmG IS NOT NULL
+  AND TRIM(m.TocadoEmG) <> ''
+  AND datetime(TRIM(m.TocadoEmG)) IS NOT NULL
+  AND NOT EXISTS (
+      SELECT 1
+      FROM HistoricoMusicaIniciada h
+      WHERE h.Musica = m.ID
+        AND h.DataHora = TRIM(m.TocadoEmG)
+        AND h.Origem = 'LEGACY_TOCADOEMG'
+  );", conn, transaction))
+                    {
+                        int migradas = migrateLegacy.ExecuteNonQuery();
+                        Debug.WriteLine($"[DB/HIST-INICIO] migracaoLegacy linhas={migradas}");
+                    }
+
+                    transaction.Commit();
+                }
+            }
+
+            _historicoMusicaIniciadaChecked = true;
+        }
+
         public void RegistrarHistoricoMusicaTocada(int trackId, DateTime dataHora)
         {
             RegistrarHistoricoMusicaTocada(trackId, dataHora, null);
@@ -1116,12 +1231,68 @@ LIMIT @limite;", conn))
             Debug.WriteLine($"[HISTORICO] Consulta Musica={trackId} Limite={limite} Retornou={historico.Count}");
             return historico;
         }
+
+        public List<HistoricoMusicaIniciadaItem> ObterHistoricoMusicaIniciada(int trackId, int limite = 10)
+        {
+            var historico = new List<HistoricoMusicaIniciadaItem>();
+            if (trackId <= 0) return historico;
+            limite = Math.Max(1, Math.Min(10, limite));
+
+            using (var conn = Database.GetConnection())
+            {
+                conn.Open();
+                using (var cmd = new SQLiteCommand(@"SELECT h.DataHora, h.Lista, l.Nome AS ListaNome, h.Origem
+FROM HistoricoMusicaIniciada h
+LEFT JOIN Lista l ON l.ID = h.Lista
+WHERE h.Musica = @musica
+ORDER BY h.DataHora DESC, h.ID DESC
+LIMIT @limite;", conn))
+                {
+                    cmd.Parameters.AddWithValue("@musica", trackId);
+                    cmd.Parameters.AddWithValue("@limite", limite);
+                    using (var reader = cmd.ExecuteReader())
+                    {
+                        while (reader.Read())
+                        {
+                            string dataHoraTexto = reader.IsDBNull(0) ? string.Empty : reader.GetString(0);
+                            DateTime dataHora;
+                            bool dataValida = DateTime.TryParseExact(dataHoraTexto, "yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture, DateTimeStyles.None, out dataHora);
+                            historico.Add(new HistoricoMusicaIniciadaItem
+                            {
+                                DataHora = dataValida ? dataHora : DateTime.MinValue,
+                                DataHoraTexto = dataHoraTexto,
+                                ListaId = reader.IsDBNull(1) ? (int?)null : reader.GetInt32(1),
+                                ListaNome = reader.IsDBNull(2) ? null : reader.GetString(2),
+                                Origem = reader.IsDBNull(3) ? string.Empty : reader.GetString(3)
+                            });
+                        }
+                    }
+                }
+            }
+
+            return historico;
+        }
+
+        public Dictionary<int, int> ObterContagemReproducoesIniciadasUltimos7Dias(IEnumerable<int> trackIds)
+        {
+            return ObterContagemReproducoesIniciadasUltimos7Dias(trackIds, DateTime.Now);
+        }
+
+        public Dictionary<int, int> ObterContagemReproducoesIniciadasUltimos7Dias(IEnumerable<int> trackIds, DateTime agoraLocal)
+        {
+            return ObterContagemHistoricoUltimos7Dias(trackIds, agoraLocal, "HistoricoMusicaIniciada");
+        }
         public Dictionary<int, int> ObterContagemExecucoesUltimos7Dias(IEnumerable<int> trackIds)
         {
             return ObterContagemExecucoesUltimos7Dias(trackIds, DateTime.Now);
         }
 
         public Dictionary<int, int> ObterContagemExecucoesUltimos7Dias(IEnumerable<int> trackIds, DateTime agoraLocal)
+        {
+            return ObterContagemHistoricoUltimos7Dias(trackIds, agoraLocal, "HistoricoMusicaTocada");
+        }
+
+        private Dictionary<int, int> ObterContagemHistoricoUltimos7Dias(IEnumerable<int> trackIds, DateTime agoraLocal, string tabelaHistorico)
         {
             var resultado = new Dictionary<int, int>();
             if (trackIds == null) return resultado;
@@ -1153,7 +1324,7 @@ LIMIT @limite;", conn))
                         }
 
                         cmd.CommandText = @"SELECT Musica, COUNT(*) AS Total
-FROM HistoricoMusicaTocada
+FROM " + tabelaHistorico + @"
 WHERE Musica IN (" + string.Join(",", parametros) + @")
   AND DataHora >= @dataInicio
   AND DataHora <= @dataFim
@@ -1189,7 +1360,12 @@ GROUP BY Musica;";
 
         public int TocouRetornandoVez(int trackId, DateTime playedAt)
         {
-            return AtualizarUltimaReproducaoRetornandoVez(trackId, playedAt);
+            return TocouRetornandoVez(trackId, playedAt, null);
+        }
+
+        public int TocouRetornandoVez(int trackId, DateTime playedAt, int? listaId)
+        {
+            return AtualizarUltimaReproducaoRetornandoVez(trackId, playedAt, listaId);
         }
 
         public void AtualizarUltimaReproducao(int trackId, DateTime playedAt)
@@ -1199,12 +1375,19 @@ GROUP BY Musica;";
 
         private int AtualizarUltimaReproducaoRetornandoVez(int trackId, DateTime playedAt)
         {
+            return AtualizarUltimaReproducaoRetornandoVez(trackId, playedAt, null);
+        }
+
+        private int AtualizarUltimaReproducaoRetornandoVez(int trackId, DateTime playedAt, int? listaId)
+        {
             Debug.WriteLine($"[DB/TOCOU] db={AppConfig.DatabasePath} trackId={trackId} agora={playedAt:yyyy-MM-dd HH:mm:ss}");
             using (var connection = Database.GetConnection())
             {
                 connection.Open();
+                using (var transaction = connection.BeginTransaction())
+                {
                 int vezAntes = 0;
-                using (var antes = new SQLiteCommand("SELECT COALESCE(Vez, 0) FROM Musica WHERE ID = @ID", connection))
+                using (var antes = new SQLiteCommand("SELECT COALESCE(Vez, 0) FROM Musica WHERE ID = @ID", connection, transaction))
                 {
                     antes.Parameters.AddWithValue("@ID", trackId);
                     object valor = antes.ExecuteScalar();
@@ -1212,12 +1395,21 @@ GROUP BY Musica;";
                 }
 
                 string sql = "Update Musica Set vez = COALESCE(vez, 0) + 1, TocadoEmG = @TocadoEmG where ID = @ID";
-                using (var command = new SQLiteCommand(sql, connection))
+                using (var command = new SQLiteCommand(sql, connection, transaction))
                 {
                     command.Parameters.AddWithValue("@ID", trackId);
                     command.Parameters.AddWithValue("@TocadoEmG", playedAt.ToString("yyyy-MM-dd HH:mm:ss"));
                     int linhas = command.ExecuteNonQuery();
-                    using (var depois = new SQLiteCommand("SELECT COALESCE(Vez, 0) FROM Musica WHERE ID = @ID", connection))
+                    using (var inicio = new SQLiteCommand(@"INSERT INTO HistoricoMusicaIniciada (Musica, DataHora, Lista, Origem)
+VALUES (@musica, @dataHora, @lista, 'RUNTIME');", connection, transaction))
+                    {
+                        inicio.Parameters.AddWithValue("@musica", trackId);
+                        inicio.Parameters.AddWithValue("@dataHora", playedAt.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture));
+                        inicio.Parameters.AddWithValue("@lista", listaId.HasValue ? (object)listaId.Value : DBNull.Value);
+                        inicio.ExecuteNonQuery();
+                    }
+
+                    using (var depois = new SQLiteCommand("SELECT COALESCE(Vez, 0) FROM Musica WHERE ID = @ID", connection, transaction))
                     {
                         depois.Parameters.AddWithValue("@ID", trackId);
                         object valor = depois.ExecuteScalar();
@@ -1226,8 +1418,10 @@ GROUP BY Musica;";
                         Debug.WriteLine($"[DB/TOCOU] select vez={vezDepois} ultima={playedAt:yyyy-MM-dd HH:mm:ss}");
                         if (linhas == 0)
                             throw new InvalidOperationException($"Nenhuma linha atualizada para trackId={trackId}");
+                        transaction.Commit();
                         return vezDepois;
                     }
+                }
                 }
             }
 
@@ -1423,7 +1617,7 @@ GROUP BY Musica;";
                         tracks.Add(new Track
                         {
                             Id = reader.GetInt32(0),
-                            Title = reader.IsDBNull(1) ? "Sem TÃ­tulo" : reader.GetString(1),
+                            Title = reader.IsDBNull(1) ? "Sem Título" : reader.GetString(1),
                             FilePath = reader.IsDBNull(2) ? "" : reader.GetString(2),
                             BandId = reader.IsDBNull(3) ? 0 : reader.GetInt32(3),
                             BandName = reader.IsDBNull(4) ? "Desconhecida" : reader.GetString(4)
@@ -1480,7 +1674,7 @@ GROUP BY Musica;";
                             tracks.Add(new Track
                             {
                                 Id = reader.GetInt32(0),
-                                Title = reader.IsDBNull(1) ? "Sem TÃ­tulo" : reader.GetString(1),
+                                Title = reader.IsDBNull(1) ? "Sem Título" : reader.GetString(1),
                                 FilePath = reader.IsDBNull(2) ? "" : reader.GetString(2),
                                 BandId = reader.IsDBNull(3) ? 0 : reader.GetInt32(3),
                                 BandName = reader.IsDBNull(4) ? "Desconhecida" : reader.GetString(4)
@@ -2206,7 +2400,7 @@ GROUP BY Musica;";
                 {
                     if (System.IO.File.Exists(novoCaminhoFisico))
                     {
-                        throw new Exception("JÃ¡ existe uma mÃºsica com este nome na pasta.");
+                        throw new Exception("Já existe uma música com este nome na pasta.");
                     }
                     System.IO.File.Move(track.FilePath, novoCaminhoFisico);
                 }
@@ -2235,7 +2429,7 @@ GROUP BY Musica;";
             catch (System.IO.IOException)
             {
                 // Erro clÃ¡ssico: O arquivo estÃ¡ em uso (ex: sendo tocado agora mesmo)
-                System.Windows.Forms.MessageBox.Show("NÃ£o Ã© possÃ­vel renomear a mÃºsica enquanto ela estÃ¡ tocando.", "Arquivo em uso");
+                System.Windows.Forms.MessageBox.Show("Não é possível renomear a música enquanto ela está tocando.", "Arquivo em uso");
                 return false;
             }
             catch (Exception ex)

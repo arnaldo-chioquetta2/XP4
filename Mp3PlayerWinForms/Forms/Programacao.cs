@@ -439,7 +439,7 @@ namespace XP3 // Atualizado para o namespace do novo projeto
                 // Se o mouse se moveu para FORA do limite de tolerância...
                 if (dragBoxFromMouseDown != Rectangle.Empty && !dragBoxFromMouseDown.Contains(e.X, e.Y))
                 {
-                    System.Diagnostics.Debug.WriteLine($"[LOG] Mouse saiu da caixa de tolerância. Iniciando DoDragDrop!");
+                    System.Diagnostics.Debug.WriteLine($"[LOG] Mouse saiu da caixa de toler�ncia. Iniciando DoDragDrop!");
 
                     Button EsseBt = (Button)sender;
                     dragBoxFromMouseDown = Rectangle.Empty; // Reseta

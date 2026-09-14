@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.IO;
 using System.Linq;
+using System.Text;
 using System.Windows.Forms;
 using XP3.Services;
 using XP3.Visualizers;
@@ -27,6 +29,7 @@ namespace XP3.Forms
         private readonly Button _btnCancelar;
         private readonly Button _btnRestaurar;
         private readonly Button _btnPrevisualizar;
+        private readonly Button _btnLogExecucoes;
         private VisualizerBase _previewWindow;
         private Type _previewType;
         private Timer _previewTimer;
@@ -80,6 +83,7 @@ namespace XP3.Forms
             _btnDescer = CriarBotao("Descer", 101, 305, BtnDescer_Click);
             _btnRestaurar = CriarBotao("Restaurar padrão", 184, 305, BtnRestaurar_Click);
             _btnPrevisualizar = CriarBotao("Previsualizar", 18, 345, BtnPrevisualizar_Click, 100);
+            _btnLogExecucoes = CriarBotao("Log de Execucoes", 124, 345, BtnLogExecucoes_Click, 150);
             _btnCancelar = CriarBotao("Cancelar", 286, 345, (s, e) => DialogResult = DialogResult.Cancel);
             _btnSalvar = CriarBotao("Salvar", 369, 345, BtnSalvar_Click);
 
@@ -107,6 +111,40 @@ namespace XP3.Forms
             return button;
         }
 
+        private void BtnLogExecucoes_Click(object sender, EventArgs e)
+        {
+            string caminhoLog = AudioPlayerService.ObterCaminhoLogExecucoes();
+
+            try
+            {
+                string pastaLog = Path.GetDirectoryName(caminhoLog);
+                if (!string.IsNullOrWhiteSpace(pastaLog))
+                {
+                    Directory.CreateDirectory(pastaLog);
+                }
+
+                if (!File.Exists(caminhoLog))
+                {
+                    File.WriteAllText(caminhoLog, string.Empty, new UTF8Encoding(false));
+                }
+
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                {
+                    FileName = "notepad.exe",
+                    Arguments = ((char)34).ToString() + caminhoLog + ((char)34).ToString(),
+                    UseShellExecute = true
+                });
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(
+                    this,
+                    "Nao foi possivel abrir o log de execucoes. " + ex.Message,
+                    "Log de execucoes",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Warning);
+            }
+        }
         private void BtnPrevisualizar_Click(object sender, EventArgs e)
         {
             if (_lista.SelectedItems.Count == 0)

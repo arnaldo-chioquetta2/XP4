@@ -32,6 +32,7 @@ namespace XP3.Forms
             this.btnBandas = new System.Windows.Forms.Button();
             this.btnScan = new System.Windows.Forms.Button();
             this.lblStatus = new System.Windows.Forms.Label();
+            this.btnModoEscolha = new System.Windows.Forms.Button();
             this.btnMenos = new System.Windows.Forms.Button();
             this.btnNext = new System.Windows.Forms.Button();
             this.btnPlay = new System.Windows.Forms.Button();
@@ -114,6 +115,7 @@ namespace XP3.Forms
             this.pnlControls.Controls.Add(this.btnBandas);
             this.pnlControls.Controls.Add(this.btnScan);
             this.pnlControls.Controls.Add(this.lblStatus);
+            this.pnlControls.Controls.Add(this.btnModoEscolha);
             this.pnlControls.Controls.Add(this.btnMenos);
             this.pnlControls.Controls.Add(this.btnNext);
             this.pnlControls.Controls.Add(this.btnPlay);
@@ -169,6 +171,20 @@ namespace XP3.Forms
             this.lblStatus.Name = "lblStatus";
             this.lblStatus.Size = new System.Drawing.Size(428, 27);
             this.lblStatus.TabIndex = 4;
+            //
+            // btnModoEscolha
+            //
+            this.btnModoEscolha.BackColor = System.Drawing.Color.FromArgb(((int)(((byte)(60)))), ((int)(((byte)(60)))), ((int)(((byte)(60)))));
+            this.btnModoEscolha.FlatStyle = System.Windows.Forms.FlatStyle.Flat;
+            this.btnModoEscolha.ForeColor = System.Drawing.Color.White;
+            this.btnModoEscolha.Location = new System.Drawing.Point(462, 15);
+            this.btnModoEscolha.Name = "btnModoEscolha";
+            this.btnModoEscolha.Size = new System.Drawing.Size(100, 30);
+            this.btnModoEscolha.TabIndex = 11;
+            this.btnModoEscolha.Text = "ESCOLHA OFF";
+            this.btnModoEscolha.UseVisualStyleBackColor = false;
+            this.btnModoEscolha.Visible = false;
+            this.btnModoEscolha.Click += new System.EventHandler(this.btnModoEscolha_Click);
             // 
             // btnMenos
             // 
@@ -339,6 +355,7 @@ namespace XP3.Forms
         private System.Windows.Forms.Button btnMenos;
         private System.Windows.Forms.Button btnPause;
         private System.Windows.Forms.Button btnPlay;
+        private System.Windows.Forms.Button btnModoEscolha;
         private System.Windows.Forms.Label lblStatus;
         private System.Windows.Forms.Button btnBandas;
         private System.Windows.Forms.Button btnScan;

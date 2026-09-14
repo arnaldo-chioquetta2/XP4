@@ -32,6 +32,7 @@ namespace XP3.Forms
             this.pbTempo = new BarraProgressoAppBar();
             this.btnFechar = new System.Windows.Forms.Button();
             this.btnMinimizar = new System.Windows.Forms.Button();
+            this.btnPausarMinimizar = new System.Windows.Forms.Button();
             this.pnlResize = new System.Windows.Forms.Panel();
             this.SuspendLayout();
             //
@@ -87,6 +88,21 @@ namespace XP3.Forms
             this.btnMinimizar.UseVisualStyleBackColor = false;
             this.btnMinimizar.Click += new System.EventHandler(this.btnMinimizar_Click);
             //
+            //
+            // btnPausarMinimizar
+            //
+            this.btnPausarMinimizar.Anchor = ((System.Windows.Forms.AnchorStyles)((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Right)));
+            this.btnPausarMinimizar.BackColor = System.Drawing.Color.FromArgb(((int)(((byte)(60)))), ((int)(((byte)(60)))), ((int)(((byte)(60)))));
+            this.btnPausarMinimizar.FlatAppearance.BorderColor = System.Drawing.Color.FromArgb(((int)(((byte)(90)))), ((int)(((byte)(90)))), ((int)(((byte)(90)))));
+            this.btnPausarMinimizar.FlatStyle = System.Windows.Forms.FlatStyle.Flat;
+            this.btnPausarMinimizar.ForeColor = System.Drawing.Color.White;
+            this.btnPausarMinimizar.Location = new System.Drawing.Point(690, 8);
+            this.btnPausarMinimizar.Name = "btnPausarMinimizar";
+            this.btnPausarMinimizar.Size = new System.Drawing.Size(30, 30);
+            this.btnPausarMinimizar.TabIndex = 8;
+            this.btnPausarMinimizar.Text = "P";
+            this.btnPausarMinimizar.UseVisualStyleBackColor = false;
+            this.btnPausarMinimizar.Click += new System.EventHandler(this.btnPausarMinimizar_Click);
             // pnlResize
             //
             this.pnlResize.BackColor = System.Drawing.Color.FromArgb(((int)(((byte)(20)))), ((int)(((byte)(20)))), ((int)(((byte)(20)))));
@@ -107,6 +123,7 @@ namespace XP3.Forms
             this.BackColor = System.Drawing.Color.FromArgb(((int)(((byte)(20)))), ((int)(((byte)(20)))), ((int)(((byte)(20)))));
             this.ClientSize = new System.Drawing.Size(800, 110);
             this.Controls.Add(this.btnMinimizar);
+            this.Controls.Add(this.btnPausarMinimizar);
             this.Controls.Add(this.btnFechar);
             this.Controls.Add(this.panelVisualizerHost);
             this.Controls.Add(this.pbTempo);
@@ -131,6 +148,7 @@ namespace XP3.Forms
         private BarraProgressoAppBar pbTempo;
         private System.Windows.Forms.Button btnFechar;
         private System.Windows.Forms.Button btnMinimizar;
+        private System.Windows.Forms.Button btnPausarMinimizar;
         private System.Windows.Forms.Panel pnlResize;
     }
 }

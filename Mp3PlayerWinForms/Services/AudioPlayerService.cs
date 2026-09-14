@@ -1,4 +1,4 @@
-using Mp3PlayerWinForms.Services;
+﻿using Mp3PlayerWinForms.Services;
 using NAudio.Wave;
 using NAudio.Wave.SampleProviders;
 using System;
@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.Data.SQLite;
 using System.IO;
 using System.Linq;
+using System.Text;
 using System.Threading.Tasks;
 using System.Windows.Media;
 using XP3.Data;
@@ -16,6 +17,12 @@ namespace XP3.Services
 {
     public class AudioPlayerService : IDisposable
     {
+        private enum MotivoInicioReproducao
+        {
+            NovaReproducao,
+            RetomadaContexto
+        }
+
         private float _volumeManual = AppSettings.InitialVolume;
         private float _fatorNormalizacaoAtual = 1.0f;
         private bool _normalizacaoAtiva;
@@ -32,6 +39,7 @@ namespace XP3.Services
         private bool _isNextCallInitiated = false;
         private bool _manualNextRequested = false;
         private bool _handlingPlaybackStopped = false;
+        private bool _suspensaoDeContextoEmAndamento;
         public bool AplicarRegraPularPulado { get; set; } = true;
 
         public event EventHandler<Track> TrackChanged;
@@ -61,6 +69,7 @@ namespace XP3.Services
 
         public TimeSpan CurrentTime => _audioFile?.CurrentTime ?? TimeSpan.Zero;
         public TimeSpan TotalTime => _audioFile?.TotalTime ?? TimeSpan.Zero;
+        public int CurrentIndex => _currentIndex;
         public bool IsPlaying => _waveOut?.PlaybackState == PlaybackState.Playing;
         public bool IsPaused => _waveOut?.PlaybackState == PlaybackState.Paused;
         public Track CurrentTrack => (_playlist != null && _currentIndex >= 0 && _currentIndex < _playlist.Count) ? _playlist[_currentIndex] : null;
@@ -145,6 +154,8 @@ namespace XP3.Services
                 return false;
             }
 
+            MarcarExecucaoComoFinalizada(track);
+
             if (_historicoRegistradoNestaReproducao && _trackIdHistoricoReproducaoAtual == track.Id)
             {
                 GravarLog($"[HISTORICO FLOW] DUPLICIDADE_EVITADA trackId={track.Id}");
@@ -181,10 +192,12 @@ namespace XP3.Services
             }
 
             DateTime agora = DateTime.Now;
+            RegistrarExecucaoNoLog(track, agora);
             GravarLog($"[PLAY/PERSIST] TOCOU_CHAMAR trackId={track.Id} origem={origem}");
             try
             {
-                int novaVez = _trackRepo.TocouRetornandoVez(track.Id, agora);
+                int? listaId = CurrentPlaylistId > 0 ? (int?)CurrentPlaylistId : null;
+                int novaVez = _trackRepo.TocouRetornandoVez(track.Id, agora, listaId);
                 track.Vez = novaVez;
                 track.LastPlayedAt = agora;
                 NotificarTrackVezAtualizada(track.Id, novaVez);
@@ -193,6 +206,120 @@ namespace XP3.Services
             catch (Exception ex)
             {
                 GravarLog($"[PLAY/PERSIST] TOCOU_ERRO trackId={track.Id} ex={ex}");
+            }
+        }
+
+        public static string ObterCaminhoLogExecucoes()
+        {
+            string pastaBanco = Path.GetDirectoryName(AppConfig.DatabasePath);
+            if (string.IsNullOrWhiteSpace(pastaBanco))
+                pastaBanco = AppDomain.CurrentDomain.BaseDirectory;
+            return Path.Combine(pastaBanco, "log_execucoes_musicas.txt");
+        }
+
+        private void RegistrarExecucaoNoLog(Track track, DateTime inicio)
+        {
+            if (track == null || string.IsNullOrWhiteSpace(track.FilePath)) return;
+
+            try
+            {
+                string caminhoMusica = Path.GetFullPath(track.FilePath);
+                string prefixo = inicio.ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture) + " | ";
+                string linha = prefixo + MarcadorFinalNao + " | " + caminhoMusica + Environment.NewLine;
+                byte[] bytes = Utf8SemBOM.GetBytes(linha);
+
+                lock (_logExecucoesLock)
+                {
+                    string caminhoLog = ObterCaminhoLogExecucoes();
+                    using (var stream = new FileStream(caminhoLog, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.ReadWrite))
+                    {
+                        stream.Seek(0, SeekOrigin.End);
+                        long inicioLinha = stream.Position;
+                        stream.Write(bytes, 0, bytes.Length);
+                        stream.Flush(true);
+                        _logExecucaoFinalOffset = inicioLinha + Utf8SemBOM.GetByteCount(prefixo);
+                    }
+
+                    _logExecucaoTrackIdAtual = track.Id;
+                    _logExecucaoFinalizada = false;
+                }
+            }
+            catch (Exception ex)
+            {
+                GravarLog($"[EXECUCOES] Falha ao registrar inicio trackId={track.Id}: {ex.Message}");
+                _logExecucaoFinalOffset = -1;
+                _logExecucaoTrackIdAtual = null;
+                _logExecucaoFinalizada = false;
+            }
+        }
+
+        private void AssociarExecucaoLogExistente(Track track)
+        {
+            if (track == null || string.IsNullOrWhiteSpace(track.FilePath)) return;
+            if (_logExecucaoTrackIdAtual == track.Id && _logExecucaoFinalOffset >= 0) return;
+
+            try
+            {
+                string caminhoMusica = Path.GetFullPath(track.FilePath);
+                string sufixo = " | " + MarcadorFinalNao + " | " + caminhoMusica;
+                string caminhoLog = ObterCaminhoLogExecucoes();
+                if (!File.Exists(caminhoLog)) return;
+
+                lock (_logExecucoesLock)
+                {
+                    byte[] bytes = File.ReadAllBytes(caminhoLog);
+                    int inicioLinha = 0;
+                    long? offsetEncontrado = null;
+                    for (int i = 0; i <= bytes.Length; i++)
+                    {
+                        if (i != bytes.Length && bytes[i] != (byte)'\n') continue;
+                        int tamanho = i - inicioLinha;
+                        if (tamanho > 0 && bytes[inicioLinha + tamanho - 1] == (byte)'\r') tamanho--;
+                        string linha = Utf8SemBOM.GetString(bytes, inicioLinha, tamanho);
+                        if (linha.EndsWith(sufixo, StringComparison.Ordinal))
+                        {
+                            int marcador = linha.IndexOf(MarcadorFinalNao, StringComparison.Ordinal);
+                            offsetEncontrado = inicioLinha + Utf8SemBOM.GetByteCount(linha.Substring(0, marcador));
+                        }
+                        inicioLinha = i + 1;
+                    }
+
+                    if (offsetEncontrado.HasValue)
+                    {
+                        _logExecucaoFinalOffset = offsetEncontrado.Value;
+                        _logExecucaoTrackIdAtual = track.Id;
+                        _logExecucaoFinalizada = false;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                GravarLog($"[EXECUCOES] Falha ao associar retomada trackId={track.Id}: {ex.Message}");
+            }
+        }
+
+        private void MarcarExecucaoComoFinalizada(Track track)
+        {
+            if (track == null || _logExecucaoFinalizada || _logExecucaoTrackIdAtual != track.Id || _logExecucaoFinalOffset < 0)
+                return;
+
+            try
+            {
+                lock (_logExecucoesLock)
+                {
+                    using (var stream = new FileStream(ObterCaminhoLogExecucoes(), FileMode.Open, FileAccess.Write, FileShare.ReadWrite))
+                    {
+                        stream.Seek(_logExecucaoFinalOffset, SeekOrigin.Begin);
+                        byte[] marcador = Utf8SemBOM.GetBytes(MarcadorFinalSim);
+                        stream.Write(marcador, 0, marcador.Length);
+                        stream.Flush(true);
+                    }
+                    _logExecucaoFinalizada = true;
+                }
+            }
+            catch (Exception ex)
+            {
+                GravarLog($"[EXECUCOES] Falha ao marcar final trackId={track.Id}: {ex.Message}");
             }
         }
         public void SetPlaylist(List<Track> tracks)
@@ -206,6 +333,26 @@ namespace XP3.Services
                 _fimNaturalDetectado = false;
                 GravarLog("[AUDIO] Playlist interna vazia; CurrentTrack limpo.");
             }
+        }
+
+        public bool AtualizarPlaylistPreservandoTrackAtual(List<Track> tracks, int? trackIdAtual)
+        {
+            _playlist = tracks ?? new List<Track>();
+            if (_playlist.Count == 0)
+            {
+                _currentIndex = -1;
+                return false;
+            }
+
+            if (!trackIdAtual.HasValue)
+                return false;
+
+            int novoIndice = _playlist.FindIndex(track => track != null && track.Id == trackIdAtual.Value);
+            if (novoIndice < 0)
+                return false;
+
+            _currentIndex = novoIndice;
+            return true;
         }
 
         public void PararPorRemocaoManual(string origem)
@@ -225,6 +372,15 @@ namespace XP3.Services
 
         public event EventHandler<int> SolicitarTrocaDePlaylist;
 
+        public void SolicitarTrocaDePlaylistAposFimNatural(int playlistId)
+        {
+            if (playlistId > 0)
+            {
+                _trocaPlaylistAposFimNaturalPendente = playlistId;
+                GravarLog("[SCAN] troca para playlist " + playlistId + " pendente para fim natural.");
+            }
+        }
+
         //private readonly SilenceDetector _silenceDetector = new SilenceDetector();
         //private readonly TrackRepository _trackRepo = new TrackRepository();
 
@@ -236,6 +392,7 @@ namespace XP3.Services
         private int? _lastKnownScheduledPlaylistId = null;
         private bool _userOverriddenProgrammedPlaylist = false;
         private bool _retornoProgramacaoPendente;
+        private int? _trocaPlaylistAposFimNaturalPendente;
         // ----------------------------------------------------
         private bool _medindoMaxVolAtual;
         private double _maxVolMedidoAtual;
@@ -246,6 +403,13 @@ namespace XP3.Services
         private bool _historicoRegistradoNestaReproducao;
         private int? _trackIdHistoricoReproducaoAtual;
         private int? _playlistIdHistoricoReproducaoAtual;
+        private readonly object _logExecucoesLock = new object();
+        private long _logExecucaoFinalOffset = -1;
+        private int? _logExecucaoTrackIdAtual;
+        private bool _logExecucaoFinalizada;
+        private static readonly Encoding Utf8SemBOM = new UTF8Encoding(false);
+        private const string MarcadorFinalNao = "FINAL=NAO";
+        private const string MarcadorFinalSim = "FINAL=SIM";
         private const double MaxVolInvalidLegacyThreshold = 10d;
 
         private bool ListaAtualEhAEscolher()
@@ -424,26 +588,7 @@ namespace XP3.Services
         public void Play(int index) => Play(index, false, true); // Atualizar esta linha
         public void PlayFromPosition(int index, TimeSpan position, bool isUserInitiated, bool resumePlaying)
         {
-            Play(index, false, isUserInitiated, false);
-            if (_audioFile == null)
-                return;
-
-            TimeSpan safePosition = position < TimeSpan.Zero ? TimeSpan.Zero : position;
-            if (_audioFile.TotalTime > TimeSpan.Zero && safePosition >= _audioFile.TotalTime)
-                safePosition = TimeSpan.Zero;
-
-            try
-            {
-                _audioFile.CurrentTime = safePosition;
-                GravarLog($"[RESUME] Aplicando posicao requestedMs={position.TotalMilliseconds:0} duracaoMs={_audioFile.TotalTime.TotalMilliseconds:0} finalMs={safePosition.TotalMilliseconds:0}");
-                GravarLog($"[RESUME] CurrentTime depois={_audioFile.CurrentTime}");
-                if (!resumePlaying && _waveOut != null)
-                    _waveOut.Pause();
-            }
-            catch (Exception ex)
-            {
-                GravarLog($"[RESUME] Falha ao aplicar posicao: {ex.Message}");
-            }
+            ResumeContextFromPosition(index, position, resumePlaying);
         }
 
         public void PlayAutomatico(int index, bool ignorarBloqueio24Horas = false)
@@ -467,12 +612,104 @@ namespace XP3.Services
 
         public void Play(int index, bool ignorarBloqueio24Horas = false, bool isUserInitiated = false, bool pularPuladoJaProcessado = false)
         {
+            IniciarReproducao(
+                index,
+                ignorarBloqueio24Horas,
+                isUserInitiated,
+                pularPuladoJaProcessado,
+                MotivoInicioReproducao.NovaReproducao,
+                TimeSpan.Zero,
+                true);
+        }
+
+        public bool ResumeContextFromPosition(int index, TimeSpan position, bool shouldPlay)
+        {
+            if (_playlist == null || index < 0 || index >= _playlist.Count)
+            {
+                GravarLog($"[CONTEXTO] Retomada ignorada: indice invalido {index}.");
+                return false;
+            }
+
+            if (_waveOut != null || _audioFile != null)
+            {
+                GravarLog("[CONTEXTO] Retomada ignorada: existe audio ativo que deve ser suspenso antes.");
+                return false;
+            }
+
+            return IniciarReproducao(
+                index,
+                false,
+                false,
+                true,
+                MotivoInicioReproducao.RetomadaContexto,
+                position,
+                shouldPlay);
+        }
+
+        public bool SuspendContextPlayback()
+        {
+            if (_audioFile == null || CurrentTrack == null)
+            {
+                return false;
+            }
+
+            TimeSpan position = CurrentTime;
+            bool estavaTocando = IsPlaying;
+            bool estavaPausado = IsPaused;
+            _suspensaoDeContextoEmAndamento = true;
+
+            try
+            {
+                _fimNaturalDetectado = false;
+                _isNextCallInitiated = false;
+                _manualNextRequested = false;
+                DescartarMedicaoMaxVolAtual("SuspensaoContexto");
+
+                if (_waveOut != null)
+                {
+                    _waveOut.PlaybackStopped -= OnPlaybackStopped;
+                    _waveOut.Stop();
+                    _waveOut.Dispose();
+                    _waveOut = null;
+                }
+
+                _audioFile.Dispose();
+                _audioFile = null;
+                _equalizerProvider = null;
+                _volumeProvider = null;
+                GravarLog($"[CONTEXTO] Suspenso index={_currentIndex} posMs={position.TotalMilliseconds:0} tocando={estavaTocando} pausado={estavaPausado}.");
+                return true;
+            }
+            catch (Exception ex)
+            {
+                GravarLog($"[CONTEXTO] Falha ao suspender: {ex.Message}");
+                return false;
+            }
+            finally
+            {
+                _suspensaoDeContextoEmAndamento = false;
+            }
+        }
+
+        private bool IniciarReproducao(
+            int index,
+            bool ignorarBloqueio24Horas,
+            bool isUserInitiated,
+            bool pularPuladoJaProcessado,
+            MotivoInicioReproducao motivoInicio,
+            TimeSpan position,
+            bool shouldPlay)
+        {
+            bool retomadaContexto = motivoInicio == MotivoInicioReproducao.RetomadaContexto;
             GravarLog($"[PLAY] Solicitado index={index}; ignorar24h={ignorarBloqueio24Horas}; usuario={isUserInitiated}; playlistCount={_playlist?.Count ?? 0}; currentIndex={_currentIndex}");
-            GravarLog($"[AUDIO/MAXVOL FLOW] PLAY_START novoTrackId={(_playlist != null && index >= 0 && index < _playlist.Count ? _playlist[index].Id.ToString() : "null")} medicaoPendente={TemMedicaoMaxVolPendente} trackIdMedindo={TrackIdMedicaoMaxVolPendente?.ToString() ?? "null"} fimNaturalFlag={_fimNaturalDetectado}");
-            if (TemMedicaoMaxVolPendente && (_fimNaturalDetectado || DetectarFimNaturalPorPosicao(null)))
-                PersistirMedicaoMaxVolPendenteSeFimNatural("PlayAutomatico");
-            else
-                DescartarMedicaoMaxVolAtual("NovaFaixa");
+            if (!retomadaContexto)
+            {
+                GravarLog($"[AUDIO/MAXVOL FLOW] PLAY_START novoTrackId={(_playlist != null && index >= 0 && index < _playlist.Count ? _playlist[index].Id.ToString() : "null")} medicaoPendente={TemMedicaoMaxVolPendente} trackIdMedindo={TrackIdMedicaoMaxVolPendente?.ToString() ?? "null"} fimNaturalFlag={_fimNaturalDetectado}");
+                if (TemMedicaoMaxVolPendente && (_fimNaturalDetectado || DetectarFimNaturalPorPosicao(null)))
+                    PersistirMedicaoMaxVolPendenteSeFimNatural("PlayAutomatico");
+                else
+                    DescartarMedicaoMaxVolAtual("NovaFaixa");
+            }
             NotificarStatusVolume(null);
             System.Diagnostics.Debug.WriteLine($"[NORM/MAXVOL] Play entrou index={index} playlist={CurrentPlaylistId}");
 
@@ -480,23 +717,37 @@ namespace XP3.Services
             {
                 GravarLog("[PLAY] Ignorado: playlist vazia ou nula.");
                 System.Diagnostics.Debug.WriteLine("[NORM/MAXVOL] Play abortado: playlist vazia ou nula");
-                return;
+                return false;
             }
 
-            if (isUserInitiated)
+            if (!retomadaContexto && isUserInitiated)
             {
                 CancelarRetornoProgramacao();
                 _userOverriddenProgrammedPlaylist = true;
                 GravarLog("[PLAYER] Usuário iniciou playback. Programação automática temporariamente desativada.");
             }
 
-            if (!TryEncontrarFaixaTocavel(index, ignorarBloqueio24Horas, out int indiceTocavel, out Track track, out string motivo))
+            int indiceTocavel;
+            Track track;
+            string motivo;
+            if (retomadaContexto)
+            {
+                indiceTocavel = index;
+                track = _playlist[index];
+                motivo = string.Empty;
+                if (track == null || string.IsNullOrWhiteSpace(track.FilePath) || !File.Exists(track.FilePath))
+                {
+                    GravarLog($"[CONTEXTO] Retomada abortada: faixa invalida index={index}.");
+                    return false;
+                }
+            }
+            else if (!TryEncontrarFaixaTocavel(index, ignorarBloqueio24Horas, out indiceTocavel, out track, out motivo))
             {
                 GravarLog(motivo);
                 System.Diagnostics.Debug.WriteLine($"[NORM/MAXVOL] Play abortado: {motivo}");
                 Stop();
                 NotificarPlaybackError(CurrentTrack, motivo);
-                return;
+                return false;
             }
 
             if (MaxVolEhInvalidoOuLegado(track.MaxVol))
@@ -506,39 +757,46 @@ namespace XP3.Services
             GravarLog($"[PLAY/PERSIST] START caminho=Play index={indiceTocavel} trackId={track.Id} nome={track.Title} playlistId={CurrentPlaylistId}");
             System.Diagnostics.Debug.WriteLine($"[NORM/MAXVOL] CurrentTrack id={track.Id} titulo={track.Title} MaxVol={(track.MaxVol.HasValue ? track.MaxVol.Value.ToString("0.###") : "null")}");
 
-            GravarLog($"[PULAR FLOW] PlayCore trackId={track.Id} pularJaResolvido={pularPuladoJaProcessado}");
-            bool bloqueiaPorPular = !isUserInitiated
-                && AplicarRegraPularPulado
-                && !pularPuladoJaProcessado
-                && track.Pular > 0
-                && track.Pulado < track.Pular;
-            GravarLog($"[PULAR] Play origem={(isUserInitiated ? "manual" : "automatico")}; id={track.Id}; pular={track.Pular}; pulado={track.Pulado}; bloqueia={bloqueiaPorPular}");
-
-            if (bloqueiaPorPular)
+            if (!retomadaContexto)
             {
-                int puladoAntes = track.Pulado;
-                int novoPulado = _trackRepo.IncrementarPulado(track.Id);
-                AtualizarPuladoEmMemoria(track.Id, novoPulado);
-                GravarLog($"[PULAR] BLOQUEADO ANTES DE TOCAR id={track.Id}; titulo={track.Title}; pular={track.Pular}; puladoAntes={puladoAntes}; puladoDepois={novoPulado}; origem=automatico");
-                TocarProximaFaixaValida(indiceTocavel + 1);
-                return;
+                GravarLog($"[PULAR FLOW] PlayCore trackId={track.Id} pularJaResolvido={pularPuladoJaProcessado}");
+                bool bloqueiaPorPular = !isUserInitiated
+                    && AplicarRegraPularPulado
+                    && !pularPuladoJaProcessado
+                    && track.Pular > 0
+                    && track.Pulado < track.Pular;
+                GravarLog($"[PULAR] Play origem={(isUserInitiated ? "manual" : "automatico")}; id={track.Id}; pular={track.Pular}; pulado={track.Pulado}; bloqueia={bloqueiaPorPular}");
+
+                if (bloqueiaPorPular)
+                {
+                    int puladoAntes = track.Pulado;
+                    int novoPulado = _trackRepo.IncrementarPulado(track.Id);
+                    AtualizarPuladoEmMemoria(track.Id, novoPulado);
+                    GravarLog($"[PULAR] BLOQUEADO ANTES DE TOCAR id={track.Id}; titulo={track.Title}; pular={track.Pular}; puladoAntes={puladoAntes}; puladoDepois={novoPulado}; origem=automatico");
+                    TocarProximaFaixaValida(indiceTocavel + 1);
+                    return false;
+                }
+
+                if (!isUserInitiated)
+                {
+                    GravarLog($"[PULAR] VAI TOCAR id={track.Id} titulo={track.Title} pular={track.Pular} pulado={track.Pulado} aplicar={AplicarRegraPularPulado} origem=automatico");
+                }
+                else
+                {
+                    GravarLog($"[PULAR] VAI TOCAR id={track.Id} titulo={track.Title} pular={track.Pular} pulado={track.Pulado} aplicar={AplicarRegraPularPulado} origem=manual");
+                }
+
+                Stop();
             }
 
-            if (!isUserInitiated)
-            {
-                GravarLog($"[PULAR] VAI TOCAR id={track.Id} titulo={track.Title} pular={track.Pular} pulado={track.Pulado} aplicar={AplicarRegraPularPulado} origem=automatico");
-            }
-            else
-            {
-                GravarLog($"[PULAR] VAI TOCAR id={track.Id} titulo={track.Title} pular={track.Pular} pulado={track.Pulado} aplicar={AplicarRegraPularPulado} origem=manual");
-            }
-
-            Stop();
             _currentIndex = indiceTocavel;
-            _historicoRegistradoNestaReproducao = false;
-            _trackIdHistoricoReproducaoAtual = track.Id;
-            _playlistIdHistoricoReproducaoAtual = CurrentPlaylistId > 0 ? (int?)CurrentPlaylistId : null;
-            GravarLog($"[HISTORICO FLOW] PLAY_START trackId={track.Id} listaHistorico={(_playlistIdHistoricoReproducaoAtual.HasValue ? _playlistIdHistoricoReproducaoAtual.Value.ToString() : "NULL")}");
+            if (!retomadaContexto)
+            {
+                _historicoRegistradoNestaReproducao = false;
+                _trackIdHistoricoReproducaoAtual = track.Id;
+                _playlistIdHistoricoReproducaoAtual = CurrentPlaylistId > 0 ? (int?)CurrentPlaylistId : null;
+                GravarLog($"[HISTORICO FLOW] PLAY_START trackId={track.Id} listaHistorico={(_playlistIdHistoricoReproducaoAtual.HasValue ? _playlistIdHistoricoReproducaoAtual.Value.ToString() : "NULL")}");
+            }
 
             GravarLog($"Iniciando Play (WaveOut + AutoCue): {track.Title}");
 
@@ -549,7 +807,7 @@ namespace XP3.Services
                 _audioFile = reader;
 
                 // --- 2. LÓGICA DO AUTO-CUE ---
-                bool deveExecutarAutoCue = !MusicaJaTemCueDefinido(track);
+                bool deveExecutarAutoCue = !retomadaContexto && !MusicaJaTemCueDefinido(track);
                 if (deveExecutarAutoCue)
                 {
                     NotificarStatusCue("Analisando Silêncio...");
@@ -581,7 +839,16 @@ namespace XP3.Services
                 }
 
                 // Aplicação do Corte Inicial
-                if (track.CutIni > 0)
+                if (retomadaContexto)
+                {
+                    TimeSpan posicaoSegura = position < TimeSpan.Zero ? TimeSpan.Zero : position;
+                    if (_audioFile.TotalTime > TimeSpan.Zero && posicaoSegura >= _audioFile.TotalTime)
+                        posicaoSegura = TimeSpan.Zero;
+
+                    _audioFile.CurrentTime = posicaoSegura;
+                    GravarLog($"[CONTEXTO] Posicao retomada requestedMs={position.TotalMilliseconds:0} finalMs={posicaoSegura.TotalMilliseconds:0}.");
+                }
+                else if (track.CutIni > 0)
                 {
                     _audioFile.CurrentTime = TimeSpan.FromSeconds(track.CutIni);
                     GravarLog($"[AUDIO] Saltando para {track.CutIni}s");
@@ -605,6 +872,8 @@ namespace XP3.Services
                 _aggregator.PeakMeasured += Aggregator_PeakMeasured;
 
                 IniciarMedicaoMaxVolAtual(track);
+                if (retomadaContexto)
+                    GravarLog($"[CONTEXTO] Medicao MaxVol reiniciada para trackId={track.Id}; nenhuma medicao parcial foi persistida.");
 
                 // 4. Volume e Proteção do Visual Studio
                 _volumeProvider = new VolumeSampleProvider(_aggregator);
@@ -628,27 +897,39 @@ namespace XP3.Services
 
                 _waveOut.PlaybackStopped += OnPlaybackStopped;
                 _waveOut.Play();
+                if (!shouldPlay)
+                    _waveOut.Pause();
                 GravarLog("Playback Iniciado.");
                 GravarLog($"[PLAY/PERSIST] WAVE_PLAY_OK trackId={track.Id}");
-                RegistrarInicioReproducao(track, "Play");
-                GravarLog("[HISTORICO] Removida gravacao no inicio do playback");
+                if (!retomadaContexto)
+                {
+                    RegistrarInicioReproducao(track, "Play");
+                    GravarLog("[HISTORICO] Removida gravacao no inicio do playback");
+                    NotificarTrackChanged(track);
+                    GravarLog($"[PLAY] TrackChanged notificado: ID={track.Id}; Posicao={_audioFile?.CurrentTime}; Total={_audioFile?.TotalTime}");
+                }
+                else
+                {
+                    AssociarExecucaoLogExistente(track);
+                    GravarLog($"[CONTEXTO] Retomada preparada trackId={track.Id}; tocando={shouldPlay}; TrackChanged suprimido.");
+                }
 
-                NotificarTrackChanged(track);
-                GravarLog($"[PLAY] TrackChanged notificado: ID={track.Id}; Posicao={_audioFile?.CurrentTime}; Total={_audioFile?.TotalTime}");
+                return true;
             }
             catch (Exception ex)
             {
                 GravarLog($"ERRO FATAL: {ex.Message}\n{ex.StackTrace}");
                 RegistrarLogErro(track, ex);
 
-                if (ArquivoNaoEncontrado(ex))
+                if (!retomadaContexto && ArquivoNaoEncontrado(ex))
                 {
                     GravarLog($"[AUDIO] Faixa ausente ao abrir. Pulando para a próxima valida.");
                     TocarProximaFaixaValida(_currentIndex + 1);
-                    return;
+                    return false;
                 }
 
                 NotificarPlaybackError(track, $"Erro: {ex.Message}");
+                return false;
             }
         }
 
@@ -765,6 +1046,12 @@ namespace XP3.Services
         {
             try
             {
+                if (_suspensaoDeContextoEmAndamento)
+                {
+                    GravarLog("[CONTEXTO] PlaybackStopped ignorado durante suspensao tecnica.");
+                    return;
+                }
+
                 bool fimNaturalFlag = _fimNaturalDetectado && e.Exception == null;
                 bool fimNaturalPosicao = DetectarFimNaturalPorPosicao(e);
                 bool fimNaturalFinal = fimNaturalFlag || fimNaturalPosicao;
@@ -808,6 +1095,16 @@ namespace XP3.Services
                     {
                         NotificarTrackFinishedNaturally(faixaFinalizada);
                     }
+                }
+
+                if (finishedNaturally && _trocaPlaylistAposFimNaturalPendente.HasValue)
+                {
+                    int playlistIdPendente = _trocaPlaylistAposFimNaturalPendente.Value;
+                    _trocaPlaylistAposFimNaturalPendente = null;
+                    GravarLog("[SCAN] fim natural consumiu retorno para playlist " + playlistIdPendente + ".");
+                    NotificarTrocaPlaylist(playlistIdPendente);
+                    _handlingPlaybackStopped = false;
+                    return;
                 }
 
                 if (finishedNaturally && _retornoProgramacaoPendente)
@@ -1290,13 +1587,25 @@ namespace XP3.Services
             {
                 try
                 {
-                    listaMinMaxVol = _trackRepo?.ObterListaMinMaxVol(CurrentPlaylistId);
+                    // Etapa 46: referencia = MEDIANA dos MaxVol validos da lista (nivel
+                    // tipico), lida sob demanda. Nao usa mais o MIN persistido, que
+                    // atenuava quase toda a lista em ~99%.
+                    listaMinMaxVol = _trackRepo?.ObterReferenciaNormalizacaoLista(CurrentPlaylistId);
                     if (MaxVolEhInvalidoOuLegado(listaMinMaxVol))
                         listaMinMaxVol = null;
 
                     if (listaMinMaxVol.HasValue && listaMinMaxVol.Value > 0d && trackMaxVol.Value > listaMinMaxVol.Value)
                     {
-                        _fatorNormalizacaoAtual = (float)(listaMinMaxVol.Value / trackMaxVol.Value);
+                        // Etapa 46: regra conservadora. Atenua somente o que excede a
+                        // referencia; faixa no nivel da referencia (ou abaixo) fica em
+                        // 1.0 - a normalizacao nunca amplifica.
+                        double fator = listaMinMaxVol.Value / trackMaxVol.Value;
+                        if (double.IsNaN(fator) || double.IsInfinity(fator) || fator <= 0d)
+                            fator = 1.0d;
+                        if (fator > 1.0d)
+                            fator = 1.0d;
+
+                        _fatorNormalizacaoAtual = (float)fator;
                         int reducao = (int)Math.Round((1.0f - _fatorNormalizacaoAtual) * 100.0f);
                         if (reducao > 0 && _fatorNormalizacaoAtual < 0.999f)
                         {
@@ -1306,7 +1615,7 @@ namespace XP3.Services
                 }
                 catch (Exception ex)
                 {
-                    GravarLog($"[NORM] Falha ao obter Lista.MinMaxVol: {ex.Message}");
+                    GravarLog($"[NORM] Falha ao obter referencia de normalizacao da lista: {ex.Message}");
                     _fatorNormalizacaoAtual = 1.0f;
                 }
             }
