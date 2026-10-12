@@ -18,6 +18,8 @@
             this.label1 = new System.Windows.Forms.Label();
             this.lblPais = new System.Windows.Forms.Label();
             this.cmbPais = new System.Windows.Forms.ComboBox();
+            this.btnNovoPais = new System.Windows.Forms.Button();
+            this.chkPaisDesconhecido = new System.Windows.Forms.CheckBox();
             this.btnOkClose = new System.Windows.Forms.Button();
             this.SuspendLayout();
             // 
@@ -48,14 +50,37 @@
             this.cmbPais.FormattingEnabled = true;
             this.cmbPais.Location = new System.Drawing.Point(93, 82);
             this.cmbPais.Name = "cmbPais";
-            this.cmbPais.Size = new System.Drawing.Size(479, 21);
+            this.cmbPais.Size = new System.Drawing.Size(408, 21);
             this.cmbPais.TabIndex = 5;
-            // 
+            //
+            // btnNovoPais
+            //
+            this.btnNovoPais.Anchor = ((System.Windows.Forms.AnchorStyles)((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Right)));
+            this.btnNovoPais.Location = new System.Drawing.Point(507, 82);
+            this.btnNovoPais.Name = "btnNovoPais";
+            this.btnNovoPais.Size = new System.Drawing.Size(65, 21);
+            this.btnNovoPais.TabIndex = 6;
+            this.btnNovoPais.Text = "+ País";
+            this.btnNovoPais.UseVisualStyleBackColor = true;
+            this.btnNovoPais.Click += new System.EventHandler(this.btnNovoPais_Click);
+            //
+            // chkPaisDesconhecido
+            //
+            this.chkPaisDesconhecido.AutoSize = true;
+            this.chkPaisDesconhecido.Checked = false;
+            this.chkPaisDesconhecido.Location = new System.Drawing.Point(93, 109);
+            this.chkPaisDesconhecido.Name = "chkPaisDesconhecido";
+            this.chkPaisDesconhecido.Size = new System.Drawing.Size(105, 17);
+            this.chkPaisDesconhecido.TabIndex = 7;
+            this.chkPaisDesconhecido.Text = "N\u00e3o sei o pa\u00eds";
+            this.chkPaisDesconhecido.UseVisualStyleBackColor = true;
+            this.chkPaisDesconhecido.CheckedChanged += new System.EventHandler(this.chkPaisDesconhecido_CheckedChanged);
+            //
             // progressBar1
             // 
             this.progressBar1.Anchor = ((System.Windows.Forms.AnchorStyles)(((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Left) 
             | System.Windows.Forms.AnchorStyles.Right)));
-            this.progressBar1.Location = new System.Drawing.Point(12, 109);
+            this.progressBar1.Location = new System.Drawing.Point(12, 136);
             this.progressBar1.Name = "progressBar1";
             this.progressBar1.Size = new System.Drawing.Size(560, 23);
             this.progressBar1.TabIndex = 1;
@@ -67,7 +92,7 @@
             | System.Windows.Forms.AnchorStyles.Right)));
             this.txtLog.BackColor = System.Drawing.Color.Black;
             this.txtLog.ForeColor = System.Drawing.Color.Lime;
-            this.txtLog.Location = new System.Drawing.Point(12, 138);
+            this.txtLog.Location = new System.Drawing.Point(12, 165);
             this.txtLog.Multiline = true;
             this.txtLog.Name = "txtLog";
             this.txtLog.ScrollBars = System.Windows.Forms.ScrollBars.Vertical;
@@ -98,8 +123,10 @@
             // 
             this.AutoScaleDimensions = new System.Drawing.SizeF(6F, 13F);
             this.AutoScaleMode = System.Windows.Forms.AutoScaleMode.Font;
-            this.ClientSize = new System.Drawing.Size(584, 361);
+            this.ClientSize = new System.Drawing.Size(584, 388);
             this.Controls.Add(this.btnOkClose);
+            this.Controls.Add(this.chkPaisDesconhecido);
+            this.Controls.Add(this.btnNovoPais);
             this.Controls.Add(this.cmbPais);
             this.Controls.Add(this.lblPais);
             this.Controls.Add(this.label1);
@@ -120,6 +147,8 @@
         private System.Windows.Forms.Label label1;
         private System.Windows.Forms.Label lblPais;
         private System.Windows.Forms.ComboBox cmbPais;
+        private System.Windows.Forms.Button btnNovoPais;
+        private System.Windows.Forms.CheckBox chkPaisDesconhecido;
         private System.Windows.Forms.Button btnOkClose;
     }
 }

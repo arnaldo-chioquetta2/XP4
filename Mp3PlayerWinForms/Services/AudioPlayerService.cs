@@ -27,6 +27,10 @@ namespace XP3.Services
         private float _fatorNormalizacaoAtual = 1.0f;
         private bool _normalizacaoAtiva;
 
+        private const double LoudnessTargetLufs = -19.0;
+        private const double LoudnessMaximumPositiveGainDb = 6.0;
+        private const double LoudnessTruePeakCeilingDb = -1.0;
+
         // Voltamos para WaveOutEvent, que é a API mais compatível
         private WaveOutEvent _waveOut;
 
@@ -36,6 +40,7 @@ namespace XP3.Services
         private EqualizerSampleProvider _equalizerProvider;
         private List<Track> _playlist;
         private int _currentIndex = -1;
+        private int? _trackIdDaExecucaoCarregada;
         private bool _isNextCallInitiated = false;
         private bool _manualNextRequested = false;
         private bool _handlingPlaybackStopped = false;
@@ -73,6 +78,7 @@ namespace XP3.Services
         public bool IsPlaying => _waveOut?.PlaybackState == PlaybackState.Playing;
         public bool IsPaused => _waveOut?.PlaybackState == PlaybackState.Paused;
         public Track CurrentTrack => (_playlist != null && _currentIndex >= 0 && _currentIndex < _playlist.Count) ? _playlist[_currentIndex] : null;
+        public int? CurrentPlaybackTrackId => _audioFile != null ? _trackIdDaExecucaoCarregada : null;
 
         // NOVO: Propriedade de controle de volume
         public float Volume
@@ -332,7 +338,29 @@ namespace XP3.Services
                 _manualNextRequested = false;
                 _fimNaturalDetectado = false;
                 GravarLog("[AUDIO] Playlist interna vazia; CurrentTrack limpo.");
+                return;
             }
+
+            ReconciliarIndiceComTrackEmReproducao("SetPlaylist");
+        }
+
+        public bool ReconciliarIndiceComTrackEmReproducao(string origem)
+        {
+            if (_audioFile == null || !_trackIdDaExecucaoCarregada.HasValue || _playlist == null)
+                return false;
+
+            int trackIdAtual = _trackIdDaExecucaoCarregada.Value;
+            int indiceAntes = _currentIndex;
+            int indiceDepois = _playlist.FindIndex(track => track != null && track.Id == trackIdAtual);
+            if (indiceDepois < 0)
+            {
+                GravarLog($"[INDEX-SYNC] Origem={origem} TrackIdAtual={trackIdAtual} IndiceAntes={indiceAntes} IndiceDepois=nao-encontrado");
+                return false;
+            }
+
+            _currentIndex = indiceDepois;
+            GravarLog($"[INDEX-SYNC] Origem={origem} TrackIdAtual={trackIdAtual} IndiceAntes={indiceAntes} IndiceDepois={indiceDepois}");
+            return true;
         }
 
         public bool AtualizarPlaylistPreservandoTrackAtual(List<Track> tracks, int? trackIdAtual)
@@ -509,16 +537,26 @@ namespace XP3.Services
             catch { }
         }
 
+        // METODO: ObterPlaylistProgramadaAtual
+        // MOTIVO: Permite ao startup decidir se deve retomar um contexto salvo
+        // sem carregar playlist nem iniciar reprodução.
+        public int? ObterPlaylistProgramadaAtual()
+        {
+            if (!_programacaoAtiva)
+                return null;
+
+            var todasProgramacoes = _progRepo.ListarProgramacao();
+            int? idPlaylistProgramada = _progService.SugerirPlaylistPorHorario(todasProgramacoes);
+            _lastKnownScheduledPlaylistId = idPlaylistProgramada;
+            return idPlaylistProgramada;
+        }
+
         // METODO: ForcarVerificacaoProgramacao
         // VERSÃO: 1.0
         // MOTIVO: Usado no startup ou ao ligar o botão Auto para carregar a lista correta imediatamente.
         public void ForcarVerificacaoProgramacao()
         {
-            if (!_programacaoAtiva) return;
-
-            var todasProgramacoes = _progRepo.ListarProgramacao();
-            int? idPlaylistProgramada = _progService.SugerirPlaylistPorHorario(todasProgramacoes);
-            _lastKnownScheduledPlaylistId = idPlaylistProgramada;
+            int? idPlaylistProgramada = ObterPlaylistProgramadaAtual();
 
             // Se existe uma lista ideal para agora, e ela for diferente da que está aberta
             if (idPlaylistProgramada.HasValue && idPlaylistProgramada.Value != CurrentPlaylistId)
@@ -620,6 +658,96 @@ namespace XP3.Services
                 MotivoInicioReproducao.NovaReproducao,
                 TimeSpan.Zero,
                 true);
+        }
+
+        public bool TryPlayTrackById(
+            int trackId,
+            int indiceVisual,
+            bool ignorarBloqueio24Horas = false,
+            List<Track> playlistAtual = null)
+        {
+            int indiceAntes = _currentIndex;
+            int indiceReal = _playlist == null
+                ? -1
+                : _playlist.FindIndex(track => track != null && track.Id == trackId);
+
+            if (indiceReal < 0 && playlistAtual != null)
+            {
+                int indiceNaListaAtual = playlistAtual.FindIndex(track => track != null && track.Id == trackId);
+                if (indiceNaListaAtual < 0)
+                {
+                    GravarLog($"[INDEX-SYNC] Origem=DoubleClick TrackId={trackId} IndiceVisual={indiceVisual} IndicePlayerAntes={indiceAntes} IndicePlayerDepois=nao-encontrado");
+                    return false;
+                }
+
+                Track trackDaListaAtual = playlistAtual[indiceNaListaAtual];
+                if (trackDaListaAtual == null || string.IsNullOrWhiteSpace(trackDaListaAtual.FilePath) || !File.Exists(trackDaListaAtual.FilePath))
+                {
+                    GravarLog($"[INDEX-SYNC] Origem=DoubleClick TrackId={trackId} IndiceVisual={indiceVisual} IndicePlayerAntes={indiceAntes} IndicePlayerDepois={indiceAntes} Motivo=FaixaInvalida");
+                    return false;
+                }
+
+                // A lista visual so substitui a interna quando a faixa clicada realmente
+                // nao existe nela. Assim evitamos SetPlaylist indiscriminado em todo duplo clique.
+                SetPlaylist(playlistAtual);
+                indiceReal = _playlist.FindIndex(track => track != null && track.Id == trackId);
+                GravarLog($"[INDEX-SYNC] Origem=DoubleClick TrackId={trackId} IndiceVisual={indiceVisual} PlaylistInterna=Sincronizada IndicePlayerDepois={indiceReal}");
+            }
+
+            if (indiceReal < 0)
+            {
+                GravarLog($"[INDEX-SYNC] Origem=DoubleClick TrackId={trackId} IndiceVisual={indiceVisual} IndicePlayerAntes={indiceAntes} IndicePlayerDepois=nao-encontrado");
+                return false;
+            }
+
+            Track trackClicada = _playlist[indiceReal];
+            if (trackClicada == null || string.IsNullOrWhiteSpace(trackClicada.FilePath) || !File.Exists(trackClicada.FilePath))
+            {
+                GravarLog($"[INDEX-SYNC] Origem=DoubleClick TrackId={trackId} IndiceVisual={indiceVisual} IndicePlayerAntes={indiceAntes} IndicePlayerDepois={indiceAntes} Motivo=FaixaInvalida");
+                return false;
+            }
+
+            // A escolha manual sempre parte da identidade da faixa, nunca da linha visual.
+            _currentIndex = indiceReal;
+            bool iniciou = IniciarReproducao(
+                indiceReal,
+                ignorarBloqueio24Horas,
+                true,
+                false,
+                MotivoInicioReproducao.NovaReproducao,
+                TimeSpan.Zero,
+                true);
+
+            bool estadoSincronizado = iniciou &&
+                CurrentPlaybackTrackId == trackId &&
+                CurrentTrack != null &&
+                CurrentTrack.Id == trackId &&
+                _playlist != null &&
+                _currentIndex >= 0 &&
+                _currentIndex < _playlist.Count &&
+                _playlist[_currentIndex] != null &&
+                _playlist[_currentIndex].Id == trackId;
+            string currentIndexTrackId = _playlist != null && _currentIndex >= 0 && _currentIndex < _playlist.Count
+                ? (_playlist[_currentIndex]?.Id.ToString() ?? "null")
+                : "null";
+            GravarLog($"[INDEX-SYNC] Origem=DoubleClick TrackId={trackId} IndiceVisual={indiceVisual} IndicePlayerAntes={indiceAntes} IndicePlayerDepois={_currentIndex} CurrentPlaybackTrackId={CurrentPlaybackTrackId?.ToString() ?? "null"} CurrentTrackId={CurrentTrack?.Id.ToString() ?? "null"} CurrentIndexTrackId={currentIndexTrackId} Sincronizado={estadoSincronizado}");
+            if (iniciou && !estadoSincronizado)
+                GravarLog($"[INDEX-SYNC] ERRO Origem=DoubleClick TrackIdEsperado={trackId} CurrentIndex={_currentIndex} CurrentPlaybackTrackId={CurrentPlaybackTrackId?.ToString() ?? "null"} CurrentTrackId={CurrentTrack?.Id.ToString() ?? "null"} CurrentIndexTrackId={currentIndexTrackId}");
+
+            return iniciou;
+        }
+
+        public bool ResumeContextFromTrackId(int trackId, TimeSpan position, bool shouldPlay)
+        {
+            int index = _playlist == null ? -1 : _playlist.FindIndex(track => track != null && track.Id == trackId);
+            if (index < 0)
+            {
+                GravarLog($"[CONTEXTO] Retomada ignorada: trackId={trackId} nao pertence a playlist atual.");
+                return false;
+            }
+
+            GravarLog($"[CONTEXTO] Retomada por TrackId trackId={trackId} index={index}.");
+            return ResumeContextFromPosition(index, position, shouldPlay);
         }
 
         public bool ResumeContextFromPosition(int index, TimeSpan position, bool shouldPlay)
@@ -897,6 +1025,7 @@ namespace XP3.Services
 
                 _waveOut.PlaybackStopped += OnPlaybackStopped;
                 _waveOut.Play();
+                _trackIdDaExecucaoCarregada = track.Id;
                 if (!shouldPlay)
                     _waveOut.Pause();
                 GravarLog("Playback Iniciado.");
@@ -1582,9 +1711,20 @@ namespace XP3.Services
 
             double? listaMinMaxVol = null;
             string statusNormalizacao = null;
+            string origemNormalizacao = "OFF";
 
-            if (NormalizacaoAtiva && track != null && trackMaxVol.HasValue && trackMaxVol.Value > 0d && CurrentPlaylistId > 0)
+            if (NormalizacaoAtiva && track != null && TentarCalcularFatorNormalizacaoLufs(track, out double fatorLufs,
+                out double gainDesejadoDb, out double eqPositiveReserveDb, out double peakHeadroomDb, out double gainAplicadoDb))
             {
+                origemNormalizacao = "LUFS";
+                _fatorNormalizacaoAtual = (float)fatorLufs;
+                DefinirStatusNormalizacaoPorGanho(gainAplicadoDb, ref statusNormalizacao);
+                GravarLogLoudnessLufs(track, gainDesejadoDb, eqPositiveReserveDb, peakHeadroomDb, gainAplicadoDb, fatorLufs);
+            }
+            else if (NormalizacaoAtiva && track != null && trackMaxVol.HasValue && trackMaxVol.Value > 0d && CurrentPlaylistId > 0)
+            {
+                origemNormalizacao = "MAXVOL";
+
                 try
                 {
                     // Etapa 46: referencia = MEDIANA dos MaxVol validos da lista (nivel
@@ -1618,6 +1758,14 @@ namespace XP3.Services
                     GravarLog($"[NORM] Falha ao obter referencia de normalizacao da lista: {ex.Message}");
                     _fatorNormalizacaoAtual = 1.0f;
                 }
+
+                GravarLog("[NORM] TrackId=" + track.Id + " Source=MAXVOL Factor=" +
+                    FormatarNumeroNormalizacao(_fatorNormalizacaoAtual));
+            }
+            else if (NormalizacaoAtiva && track != null)
+            {
+                origemNormalizacao = "MAXVOL";
+                GravarLog("[NORM] TrackId=" + track.Id + " Source=MAXVOL Factor=1");
             }
 
             float volumeEfetivoCalculado = _volumeManual * (NormalizacaoAtiva ? _fatorNormalizacaoAtual : 1.0f);
@@ -1644,6 +1792,7 @@ namespace XP3.Services
             System.Diagnostics.Debug.WriteLine(
                 "[NORM/MAXVOL] Fator calculado ativa=" + NormalizacaoAtiva +
                 " trackId=" + (track != null ? track.Id.ToString() : "null") +
+                " source=" + origemNormalizacao +
                 " trackMaxVol=" + (trackMaxVol.HasValue ? trackMaxVol.Value.ToString("0.###") : "null") +
                 " listaMinMaxVol=" + (listaMinMaxVol.HasValue ? listaMinMaxVol.Value.ToString("0.###") : "null") +
                 " fator=" + _fatorNormalizacaoAtual.ToString("0.###") +
@@ -1659,6 +1808,131 @@ namespace XP3.Services
             }
 
             AplicarVolumeEfetivo();
+        }
+
+        private bool TentarCalcularFatorNormalizacaoLufs(Track track, out double fator,
+            out double gainDesejadoDb, out double eqPositiveReserveDb, out double peakHeadroomDb, out double gainAplicadoDb)
+        {
+            fator = 1.0d;
+            gainDesejadoDb = 0.0d;
+            eqPositiveReserveDb = 0.0d;
+            peakHeadroomDb = 0.0d;
+            gainAplicadoDb = 0.0d;
+
+            try
+            {
+                if (!AnaliseLoudnessValida(track))
+                    return false;
+
+                double loudnessLufs = track.LoudnessLufs.Value;
+                double truePeakDb = track.TruePeakDb.Value;
+                gainDesejadoDb = LoudnessTargetLufs - loudnessLufs;
+
+                if (gainDesejadoDb <= 0.0d)
+                {
+                    gainAplicadoDb = gainDesejadoDb;
+                }
+                else
+                {
+                    eqPositiveReserveDb = CalcularEqPositiveReserveDb(track);
+
+                    // A soma dos boosts positivos e conservadora: cada pico podera ter todos
+                    // os filtros ativos atuando localmente. Assim reservamos esse valor inteiro.
+                    peakHeadroomDb = LoudnessTruePeakCeilingDb - truePeakDb - eqPositiveReserveDb;
+                    if (peakHeadroomDb < 0.0d)
+                        peakHeadroomDb = 0.0d;
+
+                    gainAplicadoDb = Math.Min(gainDesejadoDb, LoudnessMaximumPositiveGainDb);
+                    gainAplicadoDb = Math.Min(gainAplicadoDb, peakHeadroomDb);
+                }
+
+                if (!EhNumeroValido(gainDesejadoDb) || !EhNumeroValido(eqPositiveReserveDb) ||
+                    !EhNumeroValido(peakHeadroomDb) || !EhNumeroValido(gainAplicadoDb))
+                    return false;
+
+                fator = Math.Pow(10.0d, gainAplicadoDb / 20.0d);
+                if (!EhNumeroValido(fator) || fator <= 0.0d)
+                {
+                    fator = 1.0d;
+                    return false;
+                }
+
+                return true;
+            }
+            catch (Exception ex)
+            {
+                GravarLog("[NORM-LUFS] Falha no calculo; fallback MAXVOL: " + ex.Message);
+                fator = 1.0d;
+                gainDesejadoDb = 0.0d;
+                eqPositiveReserveDb = 0.0d;
+                peakHeadroomDb = 0.0d;
+                gainAplicadoDb = 0.0d;
+                return false;
+            }
+        }
+
+        private static bool AnaliseLoudnessValida(Track track)
+        {
+            return track != null &&
+                   track.LoudnessLufs.HasValue &&
+                   track.TruePeakDb.HasValue &&
+                   track.LoudnessAnalysisVersion.HasValue &&
+                   track.LoudnessAnalysisVersion.Value == LoudnessAnalysisService.AnalysisVersion &&
+                   EhNumeroValido(track.LoudnessLufs.Value) &&
+                   EhNumeroValido(track.TruePeakDb.Value);
+        }
+
+        private double CalcularEqPositiveReserveDb(Track track)
+        {
+            int[] bandas = ObterBandasDaTrack(track);
+            if (bandas == null)
+                return 0.0d;
+
+            double reservaDb = 0.0d;
+            for (int i = 0; i < bandas.Length; i++)
+            {
+                if (bandas[i] > 0)
+                    reservaDb += bandas[i];
+            }
+
+            return reservaDb;
+        }
+
+        private static bool EhNumeroValido(double valor)
+        {
+            return !double.IsNaN(valor) && !double.IsInfinity(valor);
+        }
+
+        private static void DefinirStatusNormalizacaoPorGanho(double gainAplicadoDb, ref string statusNormalizacao)
+        {
+            if (gainAplicadoDb < -0.05d)
+            {
+                statusNormalizacao = "Ajuste no volume: " + FormatarNumeroNormalizacao(gainAplicadoDb) + " dB";
+            }
+            else if (gainAplicadoDb > 0.05d)
+            {
+                statusNormalizacao = "Ajuste no volume: +" + FormatarNumeroNormalizacao(gainAplicadoDb) + " dB";
+            }
+        }
+
+        private void GravarLogLoudnessLufs(Track track, double gainDesejadoDb, double eqPositiveReserveDb,
+            double peakHeadroomDb, double gainAplicadoDb, double fator)
+        {
+            GravarLog("[NORM-LUFS] TrackId=" + track.Id +
+                " Lufs=" + FormatarNumeroNormalizacao(track.LoudnessLufs.Value) +
+                " TruePeak=" + FormatarNumeroNormalizacao(track.TruePeakDb.Value) +
+                " Target=" + FormatarNumeroNormalizacao(LoudnessTargetLufs) +
+                " Desired=" + FormatarNumeroNormalizacao(gainDesejadoDb) +
+                " EqReserve=" + FormatarNumeroNormalizacao(eqPositiveReserveDb) +
+                " PeakHeadroom=" + FormatarNumeroNormalizacao(peakHeadroomDb) +
+                " Applied=" + FormatarNumeroNormalizacao(gainAplicadoDb) +
+                " Factor=" + FormatarNumeroNormalizacao(fator) +
+                " Source=LUFS");
+        }
+
+        private static string FormatarNumeroNormalizacao(double valor)
+        {
+            return valor.ToString("0.####", System.Globalization.CultureInfo.InvariantCulture);
         }
 
         public void RecalcularNormalizacaoAtual()

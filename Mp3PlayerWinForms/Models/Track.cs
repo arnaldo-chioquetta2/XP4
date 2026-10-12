@@ -28,6 +28,10 @@ namespace XP3.Models
         public int Pular { get; set; }
         public int Pulado { get; set; }
         public double? MaxVol { get; set; }
+        public double? LoudnessLufs { get; set; }
+        public double? TruePeakDb { get; set; }
+        public int? LoudnessAnalysisVersion { get; set; }
+        public DateTime? LoudnessAnalyzedAt { get; set; }
         public double FatorPosicaoLista { get; set; }
         public double FatorExecucoesSemana { get; set; }
         public double FatorOrdenacaoFinal { get; set; }

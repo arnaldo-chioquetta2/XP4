@@ -118,6 +118,7 @@ namespace XP3.Forms
         private ToolTip _toolTipConfiguracao;
         private ContextMenuStrip _menuPlaylistLateral;
         private ContextMenuStrip _menuBandasLateral;
+        private ToolStripMenuItem _itemRenomearPlaylist;
 
         private int _currentPlaylistId = 1;
         private readonly ContextoReproducao _contextoEscolha =
@@ -129,6 +130,9 @@ namespace XP3.Forms
         private readonly Dictionary<int, int> _tracksMarcadasParaRemoverProgramacao = new Dictionary<int, int>();
         private readonly Dictionary<int, int> _tracksMarcadasParaApagarProgramacao = new Dictionary<int, int>();
         private bool _modoEscolhaAtivo;
+        private bool _navegacaoBidirecionalAEscolherAtiva;
+        private int _playlistOrigemAEscolherId = -1;
+        private int _playlistAEscolherParId = -1;
         private bool _trocaDeContextoEmAndamento;
         private int _proximaListaEscolhaPendenteId;
         private int _proximaListaProgramacaoPendenteId;
@@ -307,6 +311,9 @@ namespace XP3.Forms
         private List<Band> _bandasEmSelecao = new List<Band>();
         private bool _modoMesclagemPlaylistsAtivo = false;
         private bool _painelLateralMostrandoBandas = false;
+        private string _buscaIncrementalBandas = string.Empty;
+        private DateTime _dataUltimaTeclaBuscaBandas = DateTime.MinValue;
+        private const int TimeoutBuscaIncrementalBandasMs = 1200;
         private Band _bandaContextoLateral;
         private Playlist _playlistContextoLateral;
         private DateTime _ultimaTrocaRelogio = DateTime.MinValue;
@@ -321,6 +328,11 @@ namespace XP3.Forms
         private string _statusAutoCueAtual = string.Empty;
         private string _statusVolumeNormalizacao = string.Empty;
         private readonly Color _lblStatusCueForeColorPadrao = Color.GreenYellow;
+        private Panel _pnlAvisoScanner;
+        private Label _lblAvisoScanner;
+        private Button _btnScannerAEscolherSim;
+        private Button _btnScannerAEscolherNao;
+        private System.Windows.Forms.Timer _timerAvisoScanner;
 
         public bool Minimizado = false;
 
@@ -420,6 +432,7 @@ namespace XP3.Forms
             pnlControls.Controls.Add(btnNormalizacao);
             btnNormalizacao.BringToFront();
 
+            InicializarAvisoScanner();
             AtualizarVisualModoEscolha();
             AjustarLayoutControlesInferiores();
             AtualizarVisibilidadeModoEscolha();
@@ -511,29 +524,7 @@ namespace XP3.Forms
 
             _trackRepo.ProcessarRenomeacoesPendentes();
 
-            int playlistAEscolherParaRetomada;
-            bool priorizarRetomadaAEscolher = TentarObterAEscolherParaRetomadaInicial(out playlistAEscolherParaRetomada);
-            if (priorizarRetomadaAEscolher)
-            {
-                _retomadaAEscolherInicialPrioritaria = true;
-                try
-                {
-                    Debug.WriteLine($"[RESUME] Priorizando AESCOLHER na inicializacao lista={playlistAEscolherParaRetomada}");
-                    LoadPlaylist(playlistAEscolherParaRetomada);
-                }
-                finally
-                {
-                    _retomadaAEscolherInicialPrioritaria = false;
-                }
-            }
-            else if (chkToggleProg.Checked)
-            {
-                _player.ForcarVerificacaoProgramacao();
-            }
-            else
-            {
-                LoadPlaylist();
-            }
+            InicializarReproducaoInicial();
 
             AtualizarCaptionJanela();
             AtualizarIndicadorProximaProgramacao();
@@ -664,6 +655,7 @@ namespace XP3.Forms
             var itemRetirarDepoisDeTocar = new ToolStripMenuItem("Retirar da lista depois de tocar");
             var itemApagarDepoisDeTocar = new ToolStripMenuItem("Apagar a lista depois de tocar");
             var itemAbrirPasta = new ToolStripMenuItem("Abrir pasta da musica");
+            var itemCopiarCaminho = new ToolStripMenuItem("Copiar Caminho");
             var itemRenomear = new ToolStripMenuItem("Renomear musica");
 
             _menuMusica.Items.Add(itemTocarMenos);
@@ -677,6 +669,7 @@ namespace XP3.Forms
             _menuMusica.Items.Add(itemApagarDepoisDeTocar);
             _menuMusica.Items.Add(new ToolStripSeparator());
             _menuMusica.Items.Add(itemAbrirPasta);
+            _menuMusica.Items.Add(itemCopiarCaminho);
             _menuMusica.Items.Add(itemRenomear);
 
             itemTocarMenos.Click += (s, e) => TocaMenos();
@@ -689,6 +682,7 @@ namespace XP3.Forms
             itemRetirarDepoisDeTocar.Click += (s, e) => AlternarRetiradaDepoisDeTocar();
             itemApagarDepoisDeTocar.Click += (s, e) => AlternarApagarDepoisDeTocar();
             itemAbrirPasta.Click += (s, e) => AbrirPasta();
+            itemCopiarCaminho.Click += (s, e) => CopiarCaminhoMusicaSelecionada();
             itemRenomear.Click += (s, e) => Renomear();
 
             _menuMusica.Opening += (s, e) =>
@@ -910,6 +904,7 @@ namespace XP3.Forms
                 return;
             }
 
+            lvTracks.SelectedIndices.Clear();
             item.Selected = true;
             lvTracks.FocusedItem = item;
             lvTracks.ContextMenuStrip = _menuMusica;
@@ -1159,10 +1154,17 @@ namespace XP3.Forms
             {
                 if (lvTracks.SelectedIndices.Count > 0)
                 {
-                    int index = lvTracks.SelectedIndices[0];
+                    int indiceVisual = lvTracks.SelectedIndices[0];
+                    if (indiceVisual < 0 || indiceVisual >= _allTracks.Count)
+                        return;
+
+                    Track trackClicada = _allTracks[indiceVisual];
+                    if (trackClicada == null)
+                        return;
+
                     try
                     {
-                        _player.Play(index, true, true);
+                        _player.TryPlayTrackById(trackClicada.Id, indiceVisual, true, playlistAtual: _allTracks);
                     }
                     catch (Exception)
                     {
@@ -1174,7 +1176,7 @@ namespace XP3.Forms
                         }
 
                         // Marca a mÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Âºsica com erro em cinza escuro
-                        lvTracks.Items[index].ForeColor = Color.DimGray;
+                        lvTracks.Items[indiceVisual].ForeColor = Color.DimGray;
                     }
                     if (spectrum != null)
                     {
@@ -1790,6 +1792,7 @@ namespace XP3.Forms
             _player.TrackChanged += (s, track) => TratarMudancaDeFaixa(track);
             _player.TrackFinishedNaturally += (s, track) =>
             {
+                OcultarAvisoScanner();
                 ExecutarNoUiThread(AtualizarTextoBotaoPlay);
                 if (track != null)
                 {
@@ -2453,6 +2456,24 @@ namespace XP3.Forms
             }
         }
 
+        private void CopiarCaminhoMusicaSelecionada()
+        {
+            var track = ObterTrackSelecionada();
+            if (track == null || string.IsNullOrWhiteSpace(track.FilePath))
+            {
+                return;
+            }
+
+            try
+            {
+                Clipboard.SetText(track.FilePath);
+            }
+            catch (Exception ex)
+            {
+                LogService.GravarErro("CopiarCaminhoMusicaSelecionada", ex);
+            }
+        }
+
         private void PularMusicaAtualPorPageDown()
         {
             var track = _player?.CurrentTrack;
@@ -2909,6 +2930,7 @@ namespace XP3.Forms
             // Clique do Mouse (MÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â©todo Separado)
             _clbPlaylistsLateral.MouseDown += _clbPlaylistsLateral_MouseDown;
             _clbPlaylistsLateral.MouseClick += _clbPlaylistsLateral_MouseClick;
+            _clbPlaylistsLateral.KeyPress += _clbPlaylistsLateral_KeyPress;
 
             // Tecla EspaÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â§o e ESC
             _clbPlaylistsLateral.KeyDown += (s, e) =>
@@ -2951,6 +2973,19 @@ namespace XP3.Forms
                         e.Handled = true;
                         e.SuppressKeyPress = true;
                     }
+                }
+                else if (_painelLateralMostrandoBandas && e.KeyCode == Keys.Back)
+                {
+                    ProcessarTeclaBuscaIncrementalBandas(e.KeyCode);
+                    e.Handled = true;
+                    e.SuppressKeyPress = true;
+                }
+                else if (_painelLateralMostrandoBandas && e.KeyCode == Keys.Escape)
+                {
+                    _buscaIncrementalBandas = string.Empty;
+                    _dataUltimaTeclaBuscaBandas = DateTime.MinValue;
+                    e.Handled = true;
+                    e.SuppressKeyPress = true;
                 }
             };
 
@@ -3008,18 +3043,21 @@ namespace XP3.Forms
             _menuPlaylistLateral = new ContextMenuStrip();
 
             var itemEditar = new ToolStripMenuItem("Editar");
+            _itemRenomearPlaylist = new ToolStripMenuItem("Renomear");
             var itemApagar = new ToolStripMenuItem("Apagar");
             var itemMesclar = new ToolStripMenuItem("Mesclar");
             var itemCopiar = new ToolStripMenuItem("Copiar");
             var itemMudarAoTerminar = new ToolStripMenuItem("Mudar ao terminar");
 
             itemEditar.Click += (s, e) => EditarPlaylistLateral();
+            _itemRenomearPlaylist.Click += (s, e) => RenomearPlaylistLateral();
             itemApagar.Click += (s, e) => ApagarPlaylistLateral();
             itemMesclar.Click += (s, e) => EntrarModoMesclarPlaylists();
             itemCopiar.Click += (s, e) => CopiarPlaylistLateral();
             itemMudarAoTerminar.Click += (s, e) => AgendarPlaylistDoContextoParaDepois();
 
             _menuPlaylistLateral.Items.Add(itemEditar);
+            _menuPlaylistLateral.Items.Add(_itemRenomearPlaylist);
             _menuPlaylistLateral.Items.Add(itemApagar);
             _menuPlaylistLateral.Items.Add(itemMesclar);
             _menuPlaylistLateral.Items.Add(itemCopiar);
@@ -3087,7 +3125,160 @@ namespace XP3.Forms
 
             _playlistContextoLateral = playlist;
             _clbPlaylistsLateral.SelectedIndex = index;
+            _itemRenomearPlaylist.Enabled = !EhPlaylistAEscolher(playlist.Name);
             _menuPlaylistLateral.Show(_clbPlaylistsLateral, e.Location);
+        }
+
+        private void RenomearPlaylistLateral()
+        {
+            if (_playlistContextoLateral == null || _painelLateralMostrandoBandas)
+            {
+                return;
+            }
+
+            Playlist playlist = _playlistContextoLateral;
+            string nomeAtual = playlist.Name ?? string.Empty;
+            string novoNome = SolicitarNovoNomePlaylist(nomeAtual, playlist.Id);
+            if (novoNome == null)
+            {
+                return;
+            }
+
+            if (string.Equals(novoNome, nomeAtual, StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            bool eraListaAtual = playlist.Id == _currentPlaylistId;
+
+            try
+            {
+                if (!_trackRepo.RenamePlaylist(playlist.Id, novoNome))
+                {
+                    MessageBox.Show(this, "N\u00e3o foi poss\u00edvel renomear a lista.", "Renomear lista", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    return;
+                }
+            }
+            catch (Exception ex)
+            {
+                LogService.GravarErro("RenomearPlaylistLateral", ex);
+                MessageBox.Show(this, "N\u00e3o foi poss\u00edvel renomear a lista.", "Renomear lista", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return;
+            }
+
+            playlist.Name = novoNome;
+
+            if (eraListaAtual && lblPlaylistTitle != null)
+            {
+                lblPlaylistTitle.Text = novoNome.ToUpper();
+            }
+
+            RecarregarPainelLateralAposOperacaoLista();
+            SelecionarPlaylistLateralPorId(playlist.Id);
+            AtualizarIndicadorProximaProgramacao();
+
+            lblStatus.Text = $"Lista '{nomeAtual}' renomeada para '{novoNome}'.";
+            lblStatus.ForeColor = Color.LightGreen;
+        }
+
+        private string SolicitarNovoNomePlaylist(string nomeAtual, int playlistId)
+        {
+            using (var form = new Form())
+            {
+                form.Text = "Renomear lista";
+                form.FormBorderStyle = FormBorderStyle.FixedDialog;
+                form.StartPosition = FormStartPosition.CenterParent;
+                form.MaximizeBox = false;
+                form.MinimizeBox = false;
+                form.ShowInTaskbar = false;
+                form.ClientSize = new Size(360, 126);
+
+                var lblNome = new Label
+                {
+                    AutoSize = true,
+                    Location = new Point(16, 16),
+                    Text = "Nome:"
+                };
+
+                var txtNome = new TextBox
+                {
+                    Location = new Point(16, 40),
+                    Size = new Size(328, 22),
+                    Text = nomeAtual ?? string.Empty
+                };
+
+                var btnOk = new Button
+                {
+                    Text = "OK",
+                    Location = new Point(178, 82),
+                    Size = new Size(80, 28)
+                };
+
+                var btnCancelar = new Button
+                {
+                    Text = "Cancelar",
+                    DialogResult = DialogResult.Cancel,
+                    Location = new Point(264, 82),
+                    Size = new Size(80, 28)
+                };
+
+                btnOk.Click += (s, e) =>
+                {
+                    string novoNome = (txtNome.Text ?? string.Empty).Trim();
+
+                    if (string.IsNullOrWhiteSpace(novoNome))
+                    {
+                        MessageBox.Show(form, "Informe o nome da lista.", "Renomear lista", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                        txtNome.Focus();
+                        return;
+                    }
+
+                    if (EhPlaylistAEscolher(novoNome))
+                    {
+                        MessageBox.Show(form, "Esse nome \u00e9 reservado pelo XP3.", "Renomear lista", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                        txtNome.Focus();
+                        return;
+                    }
+
+                    if (_trackRepo.PlaylistNameExists(novoNome, playlistId))
+                    {
+                        MessageBox.Show(form, "J\u00e1 existe uma lista com esse nome.", "Renomear lista", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                        txtNome.Focus();
+                        return;
+                    }
+
+                    form.Tag = novoNome;
+                    form.DialogResult = DialogResult.OK;
+                };
+
+                form.Controls.Add(lblNome);
+                form.Controls.Add(txtNome);
+                form.Controls.Add(btnOk);
+                form.Controls.Add(btnCancelar);
+                form.AcceptButton = btnOk;
+                form.CancelButton = btnCancelar;
+                form.Shown += (s, e) =>
+                {
+                    txtNome.Focus();
+                    txtNome.SelectAll();
+                };
+
+                return form.ShowDialog(this) == DialogResult.OK
+                    ? form.Tag as string
+                    : null;
+            }
+        }
+
+        private void SelecionarPlaylistLateralPorId(int playlistId)
+        {
+            for (int i = 0; i < _clbPlaylistsLateral.Items.Count; i++)
+            {
+                if (_clbPlaylistsLateral.Items[i] is Playlist playlist && playlist.Id == playlistId)
+                {
+                    _clbPlaylistsLateral.SelectedIndex = i;
+                    return;
+                }
+            }
         }
 
         private void EditarPlaylistLateral()
@@ -3650,7 +3841,7 @@ namespace XP3.Forms
             // --- NOVA LÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…â€œGICA DE PLAYBACK ---
             int trackIdRemovida = _trackEmEdicao.Id;
             int indiceParaTocarDepois = _allTracks.FindIndex(t => t != null && t.Id == trackIdRemovida);
-            int trackAtualId = _player?.CurrentTrack?.Id ?? 0;
+            int trackAtualId = _player?.CurrentPlaybackTrackId ?? _player?.CurrentTrack?.Id ?? 0;
             bool estavaTocandoEsta = trackAtualId == trackIdRemovida;
             bool listaAtualAEscolher = ListaAtualEhAEscolher();
             Debug.WriteLine($"[REMOVE FLOW] Inicio trackId={trackIdRemovida} indexAtual={indiceParaTocarDepois} countAntes={_allTracks?.Count ?? 0} atual={estavaTocandoEsta} listaAEscolher={listaAtualAEscolher}");
@@ -3784,7 +3975,8 @@ namespace XP3.Forms
             bool listaAtualAEscolher = ListaAtualEhAEscolher();
 
             // Se for MOVER e estiver tocando a mÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Âºsica atual, preparamos o pulo
-            if (modo == "MOVER" && _player.CurrentTrack != null && _player.CurrentTrack.Id == _trackEmEdicao.Id)
+            int trackAtualId = _player?.CurrentPlaybackTrackId ?? _player?.CurrentTrack?.Id ?? 0;
+            if (modo == "MOVER" && trackAtualId > 0 && trackAtualId == _trackEmEdicao.Id)
             {
                 precisaPular = true;
                 indiceParaTocarDepois = _allTracks.IndexOf(_trackEmEdicao);
@@ -3824,6 +4016,8 @@ namespace XP3.Forms
             if (modo == "MOVER")
             {
                 _allTracks.Remove(_trackEmEdicao);
+                if (!precisaPular)
+                    _player.SetPlaylist(_allTracks);
                 SincronizarVirtualListSize("AtualizacaoGrid");
                 lvTracks.Refresh();
                 AtualizarContadorDeMusicas();
@@ -3986,6 +4180,132 @@ namespace XP3.Forms
             return lblPlaylistTitle != null &&
                    !string.IsNullOrWhiteSpace(lblPlaylistTitle.Text) &&
                    lblPlaylistTitle.Text.Trim().Equals("AESCOLHER", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private bool TentarLerContextoReproducaoSalvo(out int listaId, out int musicaId,
+            out long posicaoMs, out bool estavaTocando)
+        {
+            listaId = 0;
+            musicaId = 0;
+            posicaoMs = 0;
+            estavaTocando = false;
+
+            try
+            {
+                listaId = _iniService.ReadInt("UltimaReproducao", "ListaId", 0);
+                musicaId = _iniService.ReadInt("UltimaReproducao", "MusicaId", 0);
+                long.TryParse(_iniService.Read("UltimaReproducao", "PosicaoMs", "0"), out posicaoMs);
+                if (posicaoMs < 0)
+                    posicaoMs = 0;
+
+                estavaTocando = string.Equals(
+                    _iniService.Read("UltimaReproducao", "EstavaTocando", "false"),
+                    "true",
+                    StringComparison.OrdinalIgnoreCase);
+
+                return listaId > 0 && musicaId > 0;
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine("[RESTORE] Falha ao ler contexto salvo: " + ex.Message);
+                return false;
+            }
+        }
+
+        private void InicializarReproducaoInicial()
+        {
+            int listaSalva;
+            int musicaSalva;
+            long posicaoSalvaMs;
+            bool estavaTocando;
+            bool contextoSalvoValido = TentarLerContextoReproducaoSalvo(
+                out listaSalva,
+                out musicaSalva,
+                out posicaoSalvaMs,
+                out estavaTocando);
+            Debug.WriteLine($"[RESTORE-STARTUP] Evento=Leitura ListaSalva={listaSalva} TrackSalvo={musicaSalva} PosicaoMs={posicaoSalvaMs} EstavaTocando={estavaTocando} ContextoValido={contextoSalvoValido}");
+
+            int playlistAEscolherParaRetomada;
+            bool priorizarRetomadaAEscolher = TentarObterAEscolherParaRetomadaInicial(out playlistAEscolherParaRetomada);
+            if (priorizarRetomadaAEscolher)
+            {
+                _retomadaAEscolherInicialPrioritaria = true;
+                try
+                {
+                    Debug.WriteLine($"[RESTORE] ProgramacaoAtiva={_player.ProgramacaoAtiva} ListaSalva={listaSalva} MusicaSalva={musicaSalva} PosicaoMs={posicaoSalvaMs} Decisao=AESCOLHER_PRIORITARIA ListaAESCOLHER={playlistAEscolherParaRetomada}");
+                    LoadPlaylist(playlistAEscolherParaRetomada);
+                }
+                finally
+                {
+                    _retomadaAEscolherInicialPrioritaria = false;
+                }
+                return;
+            }
+
+            if (_player == null)
+            {
+                LoadPlaylist();
+                return;
+            }
+
+            if (_player.ProgramacaoAtiva)
+            {
+                int? listaProgramadaAgora = null;
+                try
+                {
+                    listaProgramadaAgora = _player.ObterPlaylistProgramadaAtual();
+                }
+                catch (Exception ex)
+                {
+                    Debug.WriteLine("[RESTORE] Falha ao consultar playlist programada atual: " + ex.Message);
+                }
+
+                bool retomarMesmaLista = contextoSalvoValido
+                    && listaProgramadaAgora.HasValue
+                    && listaProgramadaAgora.Value == listaSalva;
+
+                Debug.WriteLine($"[RESTORE-STARTUP] Evento=Decisao ProgramacaoAtiva=True ListaSalva={listaSalva} TrackSalvo={musicaSalva} PosicaoMs={posicaoSalvaMs} ListaProgramadaAgora={(listaProgramadaAgora.HasValue ? listaProgramadaAgora.Value.ToString() : "NULL")} Decisao={(retomarMesmaLista ? "RETOMAR_MESMA_LISTA" : "SEGUIR_PROGRAMACAO_LISTA_DIFERENTE")}");
+
+                if (retomarMesmaLista)
+                {
+                    LoadPlaylist(listaSalva, true, musicaSalva);
+                    if (!_restauracaoInicialAplicada)
+                        IniciarFallbackInicialAposFalhaRetomada("MesmaListaSemRetomada");
+                    return;
+                }
+
+                _restauracaoInicialJaTentada = true;
+                _restauracaoInicialProtecaoAtiva = false;
+                _player.ForcarVerificacaoProgramacao();
+                return;
+            }
+
+            Debug.WriteLine($"[RESTORE] ProgramacaoAtiva=False ListaSalva={listaSalva} MusicaSalva={musicaSalva} PosicaoMs={posicaoSalvaMs} Decisao={(contextoSalvoValido ? "RETOMAR_LISTA_SALVA" : "CARREGAR_ULTIMA_LISTA")}");
+
+            if (contextoSalvoValido)
+            {
+                LoadPlaylist(listaSalva, true, musicaSalva);
+                if (!_restauracaoInicialAplicada)
+                    IniciarFallbackInicialAposFalhaRetomada("ProgramacaoDesligadaSemRetomada");
+            }
+            else
+            {
+                LoadPlaylist();
+            }
+        }
+
+        private void IniciarFallbackInicialAposFalhaRetomada(string motivo)
+        {
+            if (_restauracaoInicialAplicada)
+                return;
+
+            _restauracaoInicialJaTentada = true;
+            _restauracaoInicialProtecaoAtiva = false;
+            _restauracaoInicialEmAndamento = false;
+
+            Debug.WriteLine($"[RESTORE] Decisao=FALLBACK_NORMAL Motivo={motivo} Lista={_currentPlaylistId} Faixas={_allTracks?.Count ?? 0}");
+            if (_player != null && _allTracks != null && _allTracks.Count > 0)
+                _player.PlayAutomatico(0);
         }
 
         private bool TentarObterAEscolherParaRetomadaInicial(out int playlistId)
@@ -4399,9 +4719,6 @@ namespace XP3.Forms
                 AtualizarIndicadorProximaProgramacao();
             }
 
-            if (_trocaDeContextoEmAndamento)
-                return;
-
             if (_player == null || _player.CurrentTrack == null)
             {
                 modernSeekBar1.Value = 0;
@@ -4507,18 +4824,27 @@ namespace XP3.Forms
                 ? new List<Track>()
                 : new List<Track>(_allTracks);
             contexto.CurrentIndex = _player == null ? -1 : _player.CurrentIndex;
-            contexto.TrackId = -1;
+            contexto.TrackId = _player?.CurrentPlaybackTrackId
+                ?? _player?.CurrentTrack?.Id
+                ?? -1;
 
-            if (contexto.CurrentIndex >= 0 && contexto.CurrentIndex < contexto.Tracks.Count)
-                contexto.TrackId = contexto.Tracks[contexto.CurrentIndex].Id;
-            else if (_player != null && _player.CurrentTrack != null)
-                contexto.TrackId = _player.CurrentTrack.Id;
+            if (contexto.TrackId >= 0)
+            {
+                int indicePorTrackId = contexto.Tracks.FindIndex(track => track != null && track.Id == contexto.TrackId);
+                if (indicePorTrackId >= 0)
+                    contexto.CurrentIndex = indicePorTrackId;
+            }
 
             contexto.Posicao = _player == null ? TimeSpan.Zero : _player.CurrentTime;
             contexto.EstavaTocando = _player != null && _player.IsPlaying;
             contexto.SelectedIndex = ObterIndiceSelecionadoDaGrid();
             contexto.TopIndex = ObterIndiceSuperiorDaGrid();
             contexto.PossuiEstado = true;
+
+            if (contexto.Tipo == TipoContextoReproducao.Escolha)
+            {
+                Debug.WriteLine($"[MODO ESCOLHA][CONTEXTO] PlaylistId={contexto.PlaylistId} TrackId={contexto.TrackId} PosicaoMs={contexto.Posicao.TotalMilliseconds:0} Tocando={contexto.EstavaTocando} CurrentIndex={contexto.CurrentIndex}");
+            }
         }
 
         private int ObterIndiceSelecionadoDaGrid()
@@ -4622,21 +4948,23 @@ namespace XP3.Forms
             if (lblTrackCount != null)
                 lblTrackCount.Text = $"{_allTracks.Count} músicas encontradas";
 
+            SelecionarPlaylistLateralPorId(_currentPlaylistId);
+
             ConfigurarColunasGrid();
             SincronizarVirtualListSize("RestaurarContexto");
 
-            int indiceResolvido = contexto.CurrentIndex;
+            int indiceResolvido = -1;
             if (contexto.TrackId >= 0)
-            {
-                int indicePorTrackId = _allTracks.FindIndex(track => track.Id == contexto.TrackId);
-                if (indicePorTrackId >= 0)
-                    indiceResolvido = indicePorTrackId;
-            }
+                indiceResolvido = _allTracks.FindIndex(track => track != null && track.Id == contexto.TrackId);
+            else if (contexto.CurrentIndex >= 0 && contexto.CurrentIndex < _allTracks.Count)
+                indiceResolvido = contexto.CurrentIndex;
 
             bool retomou = _player != null
                 && indiceResolvido >= 0
                 && indiceResolvido < _allTracks.Count
-                && _player.ResumeContextFromPosition(indiceResolvido, contexto.Posicao, contexto.EstavaTocando);
+                && (contexto.TrackId >= 0
+                    ? _player.ResumeContextFromTrackId(contexto.TrackId, contexto.Posicao, contexto.EstavaTocando)
+                    : _player.ResumeContextFromPosition(indiceResolvido, contexto.Posicao, contexto.EstavaTocando));
 
             RestaurarEstadoVisualDoContexto(contexto, indiceResolvido);
             Track trackAtual = indiceResolvido >= 0 && indiceResolvido < _allTracks.Count
@@ -4644,7 +4972,71 @@ namespace XP3.Forms
                 : null;
             AtualizarInterfaceAposRestaurarContexto(trackAtual);
             _musicaAnterior = trackAtual;
+            Debug.WriteLine($"[ESCOLHA-TOGGLE] RestaurarContexto PlaylistId={_currentPlaylistId} TrackId={contexto.TrackId} PosicaoMs={contexto.Posicao.TotalMilliseconds:0} Tocando={contexto.EstavaTocando} Resultado={(retomou ? "SUCESSO" : "FALHA")}");
             return retomou;
+        }
+
+        private bool ContextoPodeSerRestaurado(ContextoReproducao contexto, out string motivo)
+        {
+            motivo = string.Empty;
+            if (contexto == null || !contexto.PossuiEstado)
+            {
+                motivo = "ContextoInexistente";
+                return false;
+            }
+
+            if (contexto.PlaylistId <= 0)
+            {
+                motivo = "PlaylistIdInvalido";
+                return false;
+            }
+
+            if (contexto.Tracks == null || contexto.Tracks.Count == 0)
+            {
+                motivo = "PlaylistSemFaixas";
+                return false;
+            }
+
+            Track faixa = contexto.Tracks.FirstOrDefault(track => track != null && track.Id == contexto.TrackId);
+            if (faixa == null)
+            {
+                motivo = "TrackIdNaoEncontrado";
+                return false;
+            }
+
+            if (!_trackRepo.GetTrackIdsByPlaylist(contexto.PlaylistId).Contains(contexto.TrackId))
+            {
+                motivo = "TrackNaoPertenceMaisAPlaylist";
+                return false;
+            }
+
+            if (string.IsNullOrWhiteSpace(faixa.FilePath) || !File.Exists(faixa.FilePath))
+            {
+                motivo = "ArquivoInacessivel";
+                return false;
+            }
+
+            if (contexto.Posicao < TimeSpan.Zero || contexto.Posicao.TotalMilliseconds < 0)
+            {
+                motivo = "PosicaoInvalida";
+                return false;
+            }
+
+            return true;
+        }
+
+        private void CapturarOrigemAntesDeEntrarAEscolher(int playlistDestinoId)
+        {
+            if (playlistDestinoId <= 0 || ListaAtualEhAEscolher())
+                return;
+
+            string nomeDestino = _trackRepo?.GetPlaylistName(playlistDestinoId);
+            if (!EhPlaylistAEscolher(nomeDestino) || _player?.CurrentPlaybackTrackId == null)
+                return;
+
+            SalvarContextoAtual(_contextoProgramacao);
+            SalvarEstadosTransitoriosDoContexto(_contextoProgramacao);
+            Debug.WriteLine($"[ESCOLHA-TOGGLE] CapturaOrigem AntesEntrada PlaylistId={_contextoProgramacao.PlaylistId} TrackId={_contextoProgramacao.TrackId} PosicaoMs={_contextoProgramacao.Posicao.TotalMilliseconds:0} Tocando={_contextoProgramacao.EstavaTocando}");
         }
 
         private void RestaurarEstadoVisualDoContexto(ContextoReproducao contexto, int indiceDaFaixa)
@@ -4757,12 +5149,27 @@ namespace XP3.Forms
             {
                 SalvarContextoAtual(_contextoProgramacao);
                 SalvarEstadosTransitoriosDoContexto(_contextoProgramacao);
+
+                if (_contextoEscolha.PossuiEstado)
+                {
+                    if (!ContextoPodeSerRestaurado(_contextoEscolha, out string motivo))
+                    {
+                        Debug.WriteLine($"[ESCOLHA-TOGGLE] Acao=ON Resultado=FALHA Motivo={motivo}");
+                        return;
+                    }
+                }
+
+                Debug.WriteLine($"[ESCOLHA-TOGGLE] Acao=ON OrigemPlaylistId={_contextoProgramacao.PlaylistId} OrigemTrackId={_contextoProgramacao.TrackId} OrigemPosicaoMs={_contextoProgramacao.Posicao.TotalMilliseconds:0}");
                 _player?.SuspendContextPlayback();
 
                 _modoEscolhaAtivo = true;
                 if (_contextoEscolha.PossuiEstado)
                 {
-                    RestaurarContexto(_contextoEscolha);
+                    if (!RestaurarContexto(_contextoEscolha))
+                    {
+                        _modoEscolhaAtivo = false;
+                        RestaurarContexto(_contextoProgramacao);
+                    }
                 }
                 else if (!CarregarContextoEscolhaInicial())
                 {
@@ -4788,18 +5195,26 @@ namespace XP3.Forms
             {
                 SalvarContextoAtual(_contextoEscolha);
                 SalvarEstadosTransitoriosDoContexto(_contextoEscolha);
+
+                if (!ContextoPodeSerRestaurado(_contextoProgramacao, out string motivo))
+                {
+                    Debug.WriteLine($"[ESCOLHA-TOGGLE] Acao=OFF Resultado=FALHA Motivo={motivo}");
+                    return;
+                }
+
+                Debug.WriteLine($"[ESCOLHA-TOGGLE] Acao=OFF AEscolherTrackId={_contextoEscolha.TrackId} AEscolherPosicaoMs={_contextoEscolha.Posicao.TotalMilliseconds:0} DestinoPlaylistId={_contextoProgramacao.PlaylistId} DestinoTrackId={_contextoProgramacao.TrackId} DestinoPosicaoMs={_contextoProgramacao.Posicao.TotalMilliseconds:0}");
                 _player?.SuspendContextPlayback();
 
                 _modoEscolhaAtivo = false;
-                if (_contextoProgramacao.PossuiEstado)
+                if (!RestaurarContexto(_contextoProgramacao))
                 {
-                    RestaurarContexto(_contextoProgramacao);
+                    _modoEscolhaAtivo = true;
+                    bool recuperouEscolha = RestaurarContexto(_contextoEscolha);
+                    Debug.WriteLine($"[ESCOLHA-TOGGLE] Acao=OFF Resultado=FALHA Motivo=FalhaAoRetomarOrigem RollbackEscolha={(recuperouEscolha ? "SUCESSO" : "FALHA")}");
+                    return;
                 }
-                else
-                {
-                    RestaurarEstadosTransitoriosDoContexto(_contextoProgramacao);
-                    _player?.ForcarVerificacaoProgramacao();
-                }
+
+                Debug.WriteLine($"[ESCOLHA-TOGGLE] Acao=OFF Resultado=SUCESSO PlaylistAtualId={_currentPlaylistId} CurrentPlaybackTrackId={_player?.CurrentPlaybackTrackId?.ToString() ?? "null"} CurrentIndex={_player?.CurrentIndex.ToString() ?? "-1"}");
             }
             finally
             {
@@ -4814,6 +5229,7 @@ namespace XP3.Forms
             try
             {
                 int idNovaLista = _proximaListaPendenteId;
+                InvalidarNavegacaoBidirecionalAEscolher("TrocarListaAgendada");
                 Debug.WriteLine($"[PROG/MAXVOL FLOW] Antes LoadPlaylist lista={idNovaLista} currentPlaylist={_currentPlaylistId} currentTrackId={_player?.CurrentTrack?.Id.ToString() ?? "null"} medicaoPendente={_player?.TemMedicaoMaxVolPendente} trackIdMedindo={_player?.TrackIdMedicaoMaxVolPendente?.ToString() ?? "null"}");
                 if (_player != null) _player.PersistirMedicaoMaxVolPendenteSeFimNatural("TrocarListaAgendada");
                 LogService.GravarInfo("TrocaAgendada", $"Iniciando processo. Destino: {idNovaLista}");
@@ -4843,7 +5259,7 @@ namespace XP3.Forms
             }
         }
 
-        private void LoadPlaylist(int? id = null, bool sincronizarPlayer = true)
+        private void LoadPlaylist(int? id = null, bool sincronizarPlayer = true, int? trackIdParaRetomada = null)
         {
             try
             {
@@ -4877,7 +5293,7 @@ namespace XP3.Forms
                     lblPlaylistTitle.Text = nomeLista.ToUpper();
 
                 // 2. Busca os dados do banco para a lista definida
-                var tracksDoBanco = _trackRepo.GetTracksByPlaylist(_currentPlaylistId);
+                var tracksDoBanco = _trackRepo.GetTracksByPlaylist(_currentPlaylistId, trackIdParaRetomada);
 
                 // --- CHECAGEM DE DUPLICATAS ---
                 bool duplicataDetectada = false;
@@ -4906,7 +5322,7 @@ namespace XP3.Forms
                         _trackRepo.LimparDuplicatasNoBanco();
 
                         // Chamada recursiva passando o ID atual para nÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â£o perder a referÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Âªncia
-                        LoadPlaylist(_currentPlaylistId);
+                        LoadPlaylist(_currentPlaylistId, true, trackIdParaRetomada);
 
                         if (eraCarregamentoInicial && IgnorarAutoPlayInicial("LimpezaDuplicatas"))
                         {
@@ -5190,11 +5606,11 @@ namespace XP3.Forms
                 Debug.WriteLine($"[RESUME] Chamando PlayFromPosition index={indexParaTocar} trackId={track.Id} posMs={posicao.TotalMilliseconds:0} iniciarTocando={iniciarTocando}");
                 _restauracaoInicialEmAndamento = true;
                 bool restauracaoIniciada = _player != null
-                    && _player.ResumeContextFromPosition(indexParaTocar, posicao, iniciarTocando);
+                    && _player.ResumeContextFromTrackId(musicaSalva, posicao, iniciarTocando);
                 if (!restauracaoIniciada)
                 {
                     _restauracaoInicialEmAndamento = false;
-                    Debug.WriteLine("[RESUME] Falha ao iniciar retomada contextual");
+                    Debug.WriteLine($"[RESTORE-STARTUP] Evento=Falha Motivo=ResumeContextFromTrackId ListaId={listaSalva} TrackId={musicaSalva}");
                     return;
                 }
                 _restauracaoInicialJaTentada = true;
@@ -5204,14 +5620,17 @@ namespace XP3.Forms
                 _restauracaoInicialEmAndamento = false;
                 PosicionarGridNoTopoComMusicaRestaurada(_versaoCargaGrid);
                 AtualizarTextoBotaoPlay();
-                Debug.WriteLine($"[RESUME] PlayFromPosition concluido isPlaying={_player.IsPlaying}");
+                string estadoRestaurado = _player.IsPlaying
+                    ? "PLAYING"
+                    : (_player.IsPaused ? "PAUSED" : "STOPPED");
+                Debug.WriteLine($"[RESTORE-STARTUP] Evento=Resultado TrackSolicitado={musicaSalva} TrackExecutado={_player.CurrentPlaybackTrackId?.ToString() ?? "null"} IndiceEncontrado={indexParaTocar} PosicaoAplicadaMs={_player.CurrentTime.TotalMilliseconds:0} Estado={estadoRestaurado}");
                 Debug.WriteLine("[RESUME DEBUG] RestauracaoAplicada=True");
                 AtualizarPainelLateral(track);
             }
             catch (Exception ex)
             {
                 _restauracaoInicialEmAndamento = false;
-                Debug.WriteLine("[RESUME] Falha ao restaurar: " + ex.Message);
+                Debug.WriteLine("[RESTORE-STARTUP] Evento=Falha Motivo=ExcecaoRestauracao Mensagem=" + ex.Message);
             }
         }
 
@@ -5265,10 +5684,22 @@ namespace XP3.Forms
         {
             try
             {
-                if (_listaAtualEhBanda || _player == null || _player.CurrentTrack == null || _currentPlaylistId <= 0)
+                if (_listaAtualEhBanda || _player == null || _currentPlaylistId <= 0)
                 {
                     return;
                 }
+
+                int? musicaIdEmExecucao = _player.CurrentPlaybackTrackId;
+                if (!musicaIdEmExecucao.HasValue && (_player.IsPlaying || _player.IsPaused) && _player.CurrentTrack != null)
+                    musicaIdEmExecucao = _player.CurrentTrack.Id;
+
+                if (!musicaIdEmExecucao.HasValue || musicaIdEmExecucao.Value <= 0)
+                {
+                    Debug.WriteLine("[RESTORE-STARTUP] Evento=Falha Motivo=SemExecucaoFisicaNoFechamento");
+                    return;
+                }
+
+                int musicaIdAtual = musicaIdEmExecucao.Value;
 
                 TimeSpan posicao = _player.CurrentTime;
                 if (posicao < TimeSpan.Zero || double.IsNaN(posicao.TotalMilliseconds) || double.IsInfinity(posicao.TotalMilliseconds))
@@ -5276,13 +5707,12 @@ namespace XP3.Forms
                     return;
                 }
 
-                Track track = _player.CurrentTrack;
                 bool estavaTocando = _player.IsPlaying;
                 _iniService.Write("UltimaReproducao", "ListaId", _currentPlaylistId.ToString());
-                _iniService.Write("UltimaReproducao", "MusicaId", track.Id.ToString());
+                _iniService.Write("UltimaReproducao", "MusicaId", musicaIdAtual.ToString());
                 _iniService.Write("UltimaReproducao", "PosicaoMs", ((long)posicao.TotalMilliseconds).ToString());
                 _iniService.Write("UltimaReproducao", "EstavaTocando", estavaTocando.ToString());
-                Debug.WriteLine($"[RESUME] Salvou lista={_currentPlaylistId} musica={track.Id} posMs={posicao.TotalMilliseconds:0} estavaTocando={estavaTocando}");
+                Debug.WriteLine($"[RESTORE-STARTUP] Evento=Salvar ListaId={_currentPlaylistId} TrackId={musicaIdAtual} PosicaoMs={posicao.TotalMilliseconds:0} EstavaTocando={estavaTocando} CurrentTrackId={_player.CurrentTrack?.Id.ToString() ?? "null"} PlaybackTrackId={_player.CurrentPlaybackTrackId?.ToString() ?? "null"}");
             }
             catch (Exception ex)
             {
@@ -5398,7 +5828,11 @@ namespace XP3.Forms
 
         private void CarregarPlaylistParaTocar(Playlist playlist)
         {
+            if (playlist != null)
+                CapturarOrigemAntesDeEntrarAEscolher(playlist.Id);
+
             CancelarRetornoAEscolherAposScan();
+            InvalidarNavegacaoBidirecionalAEscolher("SelecaoManualPlaylist");
             try
             {
                 _player?.CancelarRetornoProgramacao();
@@ -5446,6 +5880,7 @@ namespace XP3.Forms
         private void MostrarBandasNoPainelLateral()
         {
             _painelLateralMostrandoBandas = true;
+            LimparBuscaIncrementalBandas();
             btnBandas.Text = "Listas";
 
             _clbPlaylistsLateral.Items.Clear();
@@ -5469,6 +5904,7 @@ namespace XP3.Forms
         private void MostrarListasNoPainelLateral()
         {
             _painelLateralMostrandoBandas = false;
+            LimparBuscaIncrementalBandas();
             btnBandas.Text = "Bandas";
 
             _clbPlaylistsLateral.ShowCheckboxes = true;
@@ -5518,6 +5954,95 @@ namespace XP3.Forms
             {
                 CarregandoListas = false;
             }
+        }
+
+        private void _clbPlaylistsLateral_KeyPress(object sender, KeyPressEventArgs e)
+        {
+            if (!_painelLateralMostrandoBandas || char.IsControl(e.KeyChar))
+                return;
+
+            if (char.IsLetterOrDigit(e.KeyChar) ||
+                (char.IsWhiteSpace(e.KeyChar) && _buscaIncrementalBandas.Length > 0))
+            {
+                ProcessarTeclaBuscaIncrementalBandas(e.KeyChar);
+                e.Handled = true;
+            }
+        }
+
+        private void ProcessarTeclaBuscaIncrementalBandas(Keys tecla)
+        {
+            if (tecla != Keys.Back)
+                return;
+
+            if (BuscaIncrementalBandasExpirou())
+                _buscaIncrementalBandas = string.Empty;
+            else if (_buscaIncrementalBandas.Length > 0)
+                _buscaIncrementalBandas = _buscaIncrementalBandas.Substring(0, _buscaIncrementalBandas.Length - 1);
+
+            _dataUltimaTeclaBuscaBandas = DateTime.UtcNow;
+            PosicionarNaBandaPorPrefixo(_buscaIncrementalBandas);
+        }
+
+        private void ProcessarTeclaBuscaIncrementalBandas(char caractere)
+        {
+            if (BuscaIncrementalBandasExpirou())
+                _buscaIncrementalBandas = string.Empty;
+
+            _buscaIncrementalBandas += caractere;
+            _dataUltimaTeclaBuscaBandas = DateTime.UtcNow;
+            PosicionarNaBandaPorPrefixo(_buscaIncrementalBandas);
+        }
+
+        private bool BuscaIncrementalBandasExpirou()
+        {
+            return _dataUltimaTeclaBuscaBandas == DateTime.MinValue ||
+                (DateTime.UtcNow - _dataUltimaTeclaBuscaBandas).TotalMilliseconds > TimeoutBuscaIncrementalBandasMs;
+        }
+
+        private void LimparBuscaIncrementalBandas()
+        {
+            _buscaIncrementalBandas = string.Empty;
+            _dataUltimaTeclaBuscaBandas = DateTime.MinValue;
+        }
+
+        private void PosicionarNaBandaPorPrefixo(string prefixo)
+        {
+            if (!_painelLateralMostrandoBandas || string.IsNullOrEmpty(prefixo))
+                return;
+
+            string prefixoNormalizado = NormalizarTextoBuscaBandas(prefixo);
+            for (int i = 0; i < _clbPlaylistsLateral.Items.Count; i++)
+            {
+                if (!(_clbPlaylistsLateral.Items[i] is Band banda))
+                    continue;
+
+                if (!NormalizarTextoBuscaBandas(banda.Name).StartsWith(prefixoNormalizado, StringComparison.Ordinal))
+                    continue;
+
+                _clbPlaylistsLateral.SelectedIndex = i;
+                _clbPlaylistsLateral.TopIndex = i;
+                _clbPlaylistsLateral.Focus();
+                return;
+            }
+        }
+
+        private static string NormalizarTextoBuscaBandas(string texto)
+        {
+            if (string.IsNullOrEmpty(texto))
+                return string.Empty;
+
+            string decomposicao = texto.Trim().Normalize(System.Text.NormalizationForm.FormD);
+            var resultado = new System.Text.StringBuilder(decomposicao.Length);
+            foreach (char caractere in decomposicao)
+            {
+                if (System.Globalization.CharUnicodeInfo.GetUnicodeCategory(caractere) !=
+                    System.Globalization.UnicodeCategory.NonSpacingMark)
+                {
+                    resultado.Append(char.ToUpperInvariant(caractere));
+                }
+            }
+
+            return resultado.ToString().Normalize(System.Text.NormalizationForm.FormC);
         }
 
         private void CarregarBandaParaTocar(Band banda)
@@ -5598,6 +6123,14 @@ namespace XP3.Forms
                 return;
             }
 
+            CapturarOrigemAntesDeEntrarAEscolher(novaListaId);
+
+            if (_trocaDeContextoEmAndamento)
+            {
+                Debug.WriteLine($"[MODO ESCOLHA] Troca automatica ignorada durante alternancia do botao. Lista solicitada={novaListaId}");
+                return;
+            }
+
             if (_modoEscolhaAtivo)
             {
                 Debug.WriteLine($"[MODO ESCOLHA] Troca automatica da Programacao ignorada. Lista solicitada={novaListaId}");
@@ -5609,8 +6142,23 @@ namespace XP3.Forms
                 Debug.WriteLine($"[RESUME] Troca inicial da Programacao ignorada enquanto AESCOLHER e restaurada. Lista solicitada={novaListaId}");
                 return;
             }
+
+            if (_restauracaoInicialAplicada
+                && _restauracaoInicialProtecaoAtiva
+                && novaListaId == _currentPlaylistId)
+            {
+                Debug.WriteLine($"[RESTORE-STARTUP] Evento=IgnorarTrocaDuplicada ListaId={novaListaId} Motivo=RetomadaJaAplicada");
+                return;
+            }
+            if (novaListaId != _currentPlaylistId)
+                _restauracaoInicialProtecaoAtiva = false;
             Debug.WriteLine($"[PROG/MAXVOL FLOW] SolicitarTrocaDePlaylist recebeu lista={novaListaId} currentPlaylist={_currentPlaylistId} currentTrackId={_player?.CurrentTrack?.Id.ToString() ?? "null"}");
             if (_player != null) _player.PersistirMedicaoMaxVolPendenteSeFimNatural("Player_SolicitarTrocaDePlaylist");
+
+            if (ParNavegacaoAEscolherValidoParaPlaylistAtual() && novaListaId != _currentPlaylistId)
+            {
+                InvalidarNavegacaoBidirecionalAEscolher("TrocaAutomaticaProgramacao");
+            }
 
             // 1. Atualiza o ID da playlist atual e grava no INI
             _currentPlaylistId = novaListaId;
@@ -5746,6 +6294,7 @@ namespace XP3.Forms
         {
             FecharAppBarVisualizer();
             FecharMidiaFullscreen();
+            Debug.WriteLine($"[AE-PERSIST] Evento=Fechamento ListaId={_currentPlaylistId} TrackId={_player?.CurrentPlaybackTrackId?.ToString() ?? "null"} Tocando={_player?.IsPlaying ?? false} PosicaoMs={_player?.CurrentTime.TotalMilliseconds:0}");
             SalvarUltimaReproducao();
             _iniService.Write("Player", "LastPlaylistId", _currentPlaylistId.ToString());
             _player.Dispose();
@@ -6699,16 +7248,23 @@ namespace XP3.Forms
             if (btnModoEscolha == null || btnModoEscolha.IsDisposed)
                 return;
 
-            bool ativo = _modoEscolhaAtivo;
-            btnModoEscolha.Text = ativo ? "ESCOLHA ON" : "ESCOLHA OFF";
-            btnModoEscolha.BackColor = ativo ? Color.DarkOrange : Color.FromArgb(60, 60, 60);
+            bool parNavegacaoAtivo = ParNavegacaoAEscolherValidoParaPlaylistAtual();
+            bool naAEscolherDoPar = parNavegacaoAtivo
+                && _currentPlaylistId == _playlistAEscolherParId;
+            bool naOrigemDoPar = parNavegacaoAtivo
+                && _currentPlaylistId == _playlistOrigemAEscolherId;
+            bool escolhaAtivaVisual = naAEscolherDoPar || _modoEscolhaAtivo;
+            btnModoEscolha.Text = naOrigemDoPar && !naAEscolherDoPar
+                ? "ESCOLHA ON"
+                : "ESCOLHA OFF";
+            btnModoEscolha.BackColor = escolhaAtivaVisual ? Color.DarkOrange : Color.FromArgb(60, 60, 60);
             btnModoEscolha.ForeColor = Color.White;
-            btnModoEscolha.FlatAppearance.BorderColor = ativo ? Color.Orange : Color.FromArgb(90, 90, 90);
-            btnModoEscolha.FlatAppearance.BorderSize = ativo ? 2 : 1;
+            btnModoEscolha.FlatAppearance.BorderColor = escolhaAtivaVisual ? Color.Orange : Color.FromArgb(90, 90, 90);
+            btnModoEscolha.FlatAppearance.BorderSize = escolhaAtivaVisual ? 2 : 1;
             btnModoEscolha.Enabled = !_trocaDeContextoEmAndamento;
             _toolTipConfiguracao?.SetToolTip(
                 btnModoEscolha,
-                ativo ? "Retomar contexto da Programacao" : "Entrar na lista AESCOLHER");
+                naOrigemDoPar ? "Retornar para AESCOLHER" : "Retornar para a lista de origem");
         }
 
         private void AtualizarVisibilidadeModoEscolha()
@@ -6716,15 +7272,20 @@ namespace XP3.Forms
             if (btnModoEscolha == null || btnModoEscolha.IsDisposed)
                 return;
 
+            bool parNavegacaoAtivo = ParNavegacaoAEscolherValidoParaPlaylistAtual();
+            AtualizarVisualModoEscolha();
             bool listaAEscolher = ListaAtualEhAEscolher();
             bool contadorAprovadasVisivel = lblStatusCue != null
                 && !lblStatusCue.IsDisposed
                 && lblStatusCue.Visible
                 && _statusAprovadasHojeVisivel;
-
+            bool retornoParaAEscolherDisponivel = parNavegacaoAtivo
+                && _currentPlaylistId == _playlistOrigemAEscolherId
+                && AEscolherParPossuiFaixas();
             btnModoEscolha.Visible = _modoEscolhaAtivo
                 || listaAEscolher
-                || contadorAprovadasVisivel;
+                || contadorAprovadasVisivel
+                || retornoParaAEscolherDisponivel;
         }
 
         private void btnModoEscolha_Click(object sender, EventArgs e)
@@ -6735,11 +7296,17 @@ namespace XP3.Forms
             btnModoEscolha.Enabled = false;
             try
             {
+                int playlistAntesDaTroca = _currentPlaylistId;
                 bool estaNaAEscolher = ListaAtualEhAEscolher();
                 if (_modoEscolhaAtivo || estaNaAEscolher)
                     SairModoEscolha();
                 else
                     EntrarModoEscolha();
+
+                if (estaNaAEscolher)
+                    AtualizarParNavegacaoAposSairDaAEscolher(playlistAntesDaTroca);
+                else
+                    AtualizarParNavegacaoAposEntrarNaAEscolher(playlistAntesDaTroca);
             }
             catch (Exception ex)
             {
@@ -6752,6 +7319,89 @@ namespace XP3.Forms
                 AtualizarVisualModoEscolha();
                 AtualizarVisibilidadeModoEscolha();
             }
+        }
+
+        private bool AEscolherParPossuiFaixas()
+        {
+            return _contextoEscolha != null
+                && _contextoEscolha.PossuiEstado
+                && _contextoEscolha.PlaylistId == _playlistAEscolherParId
+                && _contextoEscolha.Tracks != null
+                && _contextoEscolha.Tracks.Count > 0
+                && (_contextoEscolha.TrackId < 0 || _contextoEscolha.Tracks.Any(track =>
+                    track != null
+                    && track.Id == _contextoEscolha.TrackId
+                    && !string.IsNullOrWhiteSpace(track.FilePath)
+                    && File.Exists(track.FilePath)));
+        }
+
+        private void InvalidarNavegacaoBidirecionalAEscolher(string motivo)
+        {
+            if (!_navegacaoBidirecionalAEscolherAtiva
+                && _playlistOrigemAEscolherId < 0
+                && _playlistAEscolherParId < 0)
+            {
+                return;
+            }
+
+            _navegacaoBidirecionalAEscolherAtiva = false;
+            _playlistOrigemAEscolherId = -1;
+            _playlistAEscolherParId = -1;
+        }
+
+        private void AtivarNavegacaoBidirecionalAEscolher(int playlistOrigemId, int playlistAEscolherId)
+        {
+            if (playlistOrigemId <= 0
+                || playlistAEscolherId <= 0
+                || playlistOrigemId == playlistAEscolherId)
+            {
+                InvalidarNavegacaoBidirecionalAEscolher("ParInvalido");
+                return;
+            }
+            _playlistOrigemAEscolherId = playlistOrigemId;
+            _playlistAEscolherParId = playlistAEscolherId;
+            _navegacaoBidirecionalAEscolherAtiva = true;
+        }
+
+        private bool ParNavegacaoAEscolherValidoParaPlaylistAtual()
+        {
+            if (!_navegacaoBidirecionalAEscolherAtiva)
+                return false;
+
+            bool idsValidos = _playlistOrigemAEscolherId > 0
+                && _playlistAEscolherParId > 0
+                && _playlistOrigemAEscolherId != _playlistAEscolherParId;
+            bool playlistAtualNoPar = _currentPlaylistId == _playlistOrigemAEscolherId
+                || _currentPlaylistId == _playlistAEscolherParId;
+
+            if (idsValidos && playlistAtualNoPar)
+                return true;
+
+            if (_trocaDeContextoEmAndamento)
+                return false;
+
+            InvalidarNavegacaoBidirecionalAEscolher("PlaylistForaDoPar");
+            return false;
+        }
+
+        private void AtualizarParNavegacaoAposSairDaAEscolher(int playlistAEscolherId)
+        {
+            if (!ListaAtualEhAEscolher()
+                && _contextoEscolha.PossuiEstado
+                && _contextoEscolha.PlaylistId == playlistAEscolherId
+                && _contextoProgramacao.PossuiEstado
+                && _currentPlaylistId == _contextoProgramacao.PlaylistId)
+            {
+                AtivarNavegacaoBidirecionalAEscolher(_contextoProgramacao.PlaylistId, playlistAEscolherId);
+            }
+        }
+
+        private void AtualizarParNavegacaoAposEntrarNaAEscolher(int playlistOrigemId)
+        {
+            if (ListaAtualEhAEscolher() && playlistOrigemId > 0 && _currentPlaylistId != playlistOrigemId)
+                AtivarNavegacaoBidirecionalAEscolher(playlistOrigemId, _currentPlaylistId);
+            else
+                InvalidarNavegacaoBidirecionalAEscolher("FalhaEntrarAEscolher");
         }
 
         private void CarregarEstadoNormalizacao()
@@ -6825,6 +7475,23 @@ namespace XP3.Forms
 
             lblStatus.Location = new Point(statusLeft, 24);
             lblStatus.Size = new Size(statusWidth, lblStatus.Height);
+
+            if (_pnlAvisoScanner != null && !_pnlAvisoScanner.IsDisposed)
+            {
+                _pnlAvisoScanner.Location = new Point(statusLeft, 2);
+                _pnlAvisoScanner.Size = new Size(statusWidth, 56);
+
+                int botoesLargura = _btnScannerAEscolherSim.Width + _btnScannerAEscolherNao.Width + 8;
+                int botoesLeft = Math.Max(4, statusWidth - botoesLargura - 4);
+                _btnScannerAEscolherSim.Location = new Point(botoesLeft, 15);
+                _btnScannerAEscolherNao.Location = new Point(
+                    _btnScannerAEscolherSim.Right + 8,
+                    15);
+                _lblAvisoScanner.Location = new Point(6, 4);
+                _lblAvisoScanner.Size = new Size(
+                    Math.Max(40, botoesLeft - 10),
+                    48);
+            }
 
             System.Diagnostics.Debug.WriteLine(
                 $"[NORM UI] layout parent={btnNormalizacao.Parent?.Name} left={btnNormalizacao.Left} top={btnNormalizacao.Top} visible={btnNormalizacao.Visible} enabled={btnNormalizacao.Enabled}");
@@ -7330,6 +7997,7 @@ namespace XP3.Forms
                     _retornoAEscolherAposScanPendente = true;
                     _trackIdRetornoAEscolherAposScan = musicaTocandoAgora.Id;
                     Debug.WriteLine("[SCAN FLOW] Retorno AEscolher pendente; inseridas=" + frm.UltimasMusicasInseridas + " trackId=" + musicaTocandoAgora.Id + " lista=" + idAEscolher);
+                    MostrarAvisoScanner();
                 }
 
                 if (musicaTocandoAgora != null)
@@ -7361,6 +8029,118 @@ namespace XP3.Forms
              _retornoAEscolherAposScanPendente = false;
              _trackIdRetornoAEscolherAposScan = null;
          }
+
+        private void InicializarAvisoScanner()
+        {
+            _pnlAvisoScanner = new Panel
+            {
+                Name = "pnlAvisoScanner",
+                BackColor = pnlControls.BackColor,
+                Visible = false,
+                TabStop = false
+            };
+
+            _lblAvisoScanner = new Label
+            {
+                Name = "lblAvisoScanner",
+                ForeColor = Color.White,
+                Text = "Novas músicas foram adicionadas.\r\nIr para AEscolher agora?",
+                TextAlign = ContentAlignment.MiddleLeft,
+                AutoEllipsis = true
+            };
+
+            _btnScannerAEscolherSim = CriarBotaoAvisoScanner("Sim");
+            _btnScannerAEscolherNao = CriarBotaoAvisoScanner("Não");
+            _btnScannerAEscolherSim.Click += (s, e) => IrParaAEscolherAgoraAposScanner();
+            _btnScannerAEscolherNao.Click += (s, e) => OcultarAvisoScanner();
+
+            _pnlAvisoScanner.Controls.Add(_lblAvisoScanner);
+            _pnlAvisoScanner.Controls.Add(_btnScannerAEscolherSim);
+            _pnlAvisoScanner.Controls.Add(_btnScannerAEscolherNao);
+            pnlControls.Controls.Add(_pnlAvisoScanner);
+
+            _timerAvisoScanner = new System.Windows.Forms.Timer { Interval = 10000 };
+            _timerAvisoScanner.Tick += (s, e) => OcultarAvisoScanner();
+        }
+
+        private Button CriarBotaoAvisoScanner(string texto)
+        {
+            return new Button
+            {
+                Text = texto,
+                Size = new Size(55, 26),
+                BackColor = Color.FromArgb(60, 60, 60),
+                ForeColor = Color.White,
+                FlatStyle = FlatStyle.Flat,
+                UseVisualStyleBackColor = false,
+                TabStop = true
+            };
+        }
+
+        private void MostrarAvisoScanner()
+        {
+            if (IsDisposed || Disposing)
+                return;
+
+            if (InvokeRequired)
+            {
+                BeginInvoke(new Action(MostrarAvisoScanner));
+                return;
+            }
+
+            AjustarLayoutControlesInferiores();
+            _timerAvisoScanner.Stop();
+            _pnlAvisoScanner.Visible = true;
+            _pnlAvisoScanner.BringToFront();
+            _timerAvisoScanner.Start();
+        }
+
+        private void OcultarAvisoScanner()
+        {
+            if (IsDisposed || Disposing)
+                return;
+
+            if (InvokeRequired)
+            {
+                BeginInvoke(new Action(OcultarAvisoScanner));
+                return;
+            }
+
+            _timerAvisoScanner?.Stop();
+            if (_pnlAvisoScanner != null && !_pnlAvisoScanner.IsDisposed)
+                _pnlAvisoScanner.Visible = false;
+        }
+
+        private void IrParaAEscolherAgoraAposScanner()
+        {
+            OcultarAvisoScanner();
+
+            if (!_retornoAEscolherAposScanPendente)
+                return;
+
+            Track trackAtual = _player?.CurrentTrack;
+            if (trackAtual == null ||
+                (_trackIdRetornoAEscolherAposScan.HasValue &&
+                 _trackIdRetornoAEscolherAposScan.Value != trackAtual.Id))
+            {
+                // A execução associada já mudou ou terminou; não reaproveitar uma pendência antiga.
+                CancelarRetornoAEscolherAposScan();
+                return;
+            }
+
+            if (ListaAtualEhAEscolher())
+            {
+                CancelarRetornoAEscolherAposScan();
+                return;
+            }
+
+            // Consumir antes de parar: a parada é manual e não pode deixar uma segunda troca armada.
+            CancelarRetornoAEscolherAposScan();
+            _player.PararPorRemocaoManual("ScannerAvisoSim");
+
+            int idAEscolher = _trackRepo.GetOrCreatePlaylist("AEscolher");
+            Player_SolicitarTrocaDePlaylist(this, idAEscolher);
+        }
 
          private void pnlControls_Resize(object sender, EventArgs e)
         {

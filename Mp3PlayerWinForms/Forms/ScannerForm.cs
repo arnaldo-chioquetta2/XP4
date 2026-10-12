@@ -2,6 +2,7 @@
 using XP3.Data;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Drawing;
 using System.IO;
 using XP3.Models;
 using XP3.Services;
@@ -15,6 +16,7 @@ namespace XP3.Forms
     {
         private FolderScannerService _scanner;
         private readonly TrackRepository _trackRepo;
+        private readonly IniFileService _iniService;
         private List<Pais> _paises = new List<Pais>();
         private bool _aplicandoAutocomplete;
 
@@ -25,9 +27,47 @@ namespace XP3.Forms
         {
             InitializeComponent();
             _trackRepo = new TrackRepository();
+            _iniService = new IniFileService();
             _scanner = new FolderScannerService();
             cmbPais.TextUpdate += cmbPais_TextUpdate;
             CarregarPaises(true);
+            CarregarUltimoPaisUtilizado();
+            AtualizarEstadoPaisScanner();
+        }
+
+        private void CarregarUltimoPaisUtilizado()
+        {
+            string ultimoPais = (_iniService.Read("Scanner", "UltimoPais", string.Empty) ?? string.Empty).Trim();
+            if (!string.IsNullOrWhiteSpace(ultimoPais))
+            {
+                cmbPais.Text = ultimoPais;
+            }
+        }
+
+        private void AtualizarEstadoPaisScanner()
+        {
+            bool paisDesconhecido = chkPaisDesconhecido != null && chkPaisDesconhecido.Checked;
+            cmbPais.Enabled = !paisDesconhecido;
+            btnNovoPais.Enabled = !paisDesconhecido;
+        }
+
+        private void chkPaisDesconhecido_CheckedChanged(object sender, EventArgs e)
+        {
+            AtualizarEstadoPaisScanner();
+        }
+
+        private void SalvarUltimoPaisUtilizado(int? paisId)
+        {
+            if (!paisId.HasValue)
+            {
+                return;
+            }
+
+            string paisUtilizado = (cmbPais?.Text ?? string.Empty).Trim();
+            if (!string.IsNullOrWhiteSpace(paisUtilizado))
+            {
+                _iniService.Write("Scanner", "UltimoPais", paisUtilizado);
+            }
         }
 
         private void CarregarPaises(bool limparTexto)
@@ -58,6 +98,11 @@ namespace XP3.Forms
 
         private int? ObterPaisSelecionadoOuDigitado()
         {
+            if (chkPaisDesconhecido.Checked)
+            {
+                return null;
+            }
+
             string texto = (cmbPais?.Text ?? string.Empty).Trim();
             if (string.IsNullOrWhiteSpace(texto))
             {
@@ -97,6 +142,93 @@ namespace XP3.Forms
             finally
             {
                 _aplicandoAutocomplete = false;
+            }
+        }
+
+        private void btnNovoPais_Click(object sender, EventArgs e)
+        {
+            using (var dialogo = new Form())
+            using (var lblNome = new Label())
+            using (var txtNome = new TextBox())
+            using (var btnOk = new Button())
+            using (var btnCancelar = new Button())
+            {
+                dialogo.Text = "Novo país";
+                dialogo.FormBorderStyle = FormBorderStyle.FixedDialog;
+                dialogo.StartPosition = FormStartPosition.CenterParent;
+                dialogo.ClientSize = new Size(300, 112);
+                dialogo.MaximizeBox = false;
+                dialogo.MinimizeBox = false;
+                dialogo.ShowInTaskbar = false;
+
+                lblNome.AutoSize = true;
+                lblNome.Location = new Point(12, 15);
+                lblNome.Text = "País:";
+
+                txtNome.Location = new Point(60, 12);
+                txtNome.Size = new Size(228, 20);
+                txtNome.TabIndex = 0;
+
+                btnOk.Text = "OK";
+                btnOk.Location = new Point(132, 56);
+                btnOk.Size = new Size(75, 26);
+                btnOk.TabIndex = 1;
+
+                btnCancelar.Text = "Cancelar";
+                btnCancelar.DialogResult = DialogResult.Cancel;
+                btnCancelar.Location = new Point(213, 56);
+                btnCancelar.Size = new Size(75, 26);
+                btnCancelar.TabIndex = 2;
+
+                dialogo.AcceptButton = btnOk;
+                dialogo.CancelButton = btnCancelar;
+                btnOk.Click += (s, args) =>
+                {
+                    if (string.IsNullOrWhiteSpace(txtNome.Text))
+                    {
+                        MessageBox.Show(dialogo, "Informe o nome do país.", "Novo país", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                        txtNome.Focus();
+                        return;
+                    }
+
+                    dialogo.DialogResult = DialogResult.OK;
+                };
+                dialogo.Controls.Add(lblNome);
+                dialogo.Controls.Add(txtNome);
+                dialogo.Controls.Add(btnOk);
+                dialogo.Controls.Add(btnCancelar);
+
+                dialogo.Shown += (s, args) => txtNome.Focus();
+
+                if (dialogo.ShowDialog(this) != DialogResult.OK)
+                {
+                    return;
+                }
+
+                string nomePais = (txtNome.Text ?? string.Empty).Trim();
+                try
+                {
+                    int paisId = _trackRepo.GetOrInsertPais(nomePais);
+                    CarregarPaises(false);
+
+                    Pais paisSelecionado = _paises.Find(pais => pais.Id == paisId);
+                    if (paisSelecionado != null)
+                    {
+                        cmbPais.SelectedValue = paisSelecionado.Id;
+                        cmbPais.Text = paisSelecionado.Nome;
+                    }
+                    else
+                    {
+                        cmbPais.Text = nomePais;
+                    }
+
+                    cmbPais.Focus();
+                }
+                catch (Exception ex)
+                {
+                    MessageBox.Show(this, "Não foi possível cadastrar o país.", "Novo país", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    System.Diagnostics.Debug.WriteLine("[SCANNER] Falha ao cadastrar país: " + ex.Message);
+                }
             }
         }
 
@@ -212,6 +344,8 @@ namespace XP3.Forms
                             AppendLog(">>> MODO ESCANEAMENTO: Atualizando banco local...");
                             await Task.Run(() => _scanner.ScanFolder(pastaOrigem, progress, log, paisId));
                         }
+
+                        SalvarUltimoPaisUtilizado(paisId);
 
                         AppendLog("=== PROCESSO CONCLUÍDO ===");
                         AppendLog("Você pode revisar o log acima. Clique em OK para encerrar.");

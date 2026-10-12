@@ -36,6 +36,7 @@ namespace XP3.Data
         private static bool _prefetsTableChecked = false;
         private static bool _tocadoEmGColumnChecked = false;
         private static bool _maxVolColumnsChecked = false;
+        private static bool _loudnessColumnsChecked = false;
         private static bool _maxVolLegacyValuesChecked = false;
         private static bool _historicoMusicaTocadaChecked = false;
         private static bool _historicoMusicaIniciadaChecked = false;
@@ -50,6 +51,7 @@ namespace XP3.Data
             EnsureFilePathCompatibilityColumn();
             EnsureMaxVolColumns();
             EnsureMaxVolLegacyValuesFixed();
+            EnsureLoudnessColumns();
             EnsureYoutubeColumn();
             EnsureVideoColumn();
             EnsurePrefetsTable();
@@ -315,7 +317,7 @@ namespace XP3.Data
             }
         }
 
-        public List<Track> GetTracksByPlaylist(int playlistId)
+        public List<Track> GetTracksByPlaylist(int playlistId, int? trackIdParaRetomada = null)
         {
             var tracks = new List<Track>();
             var progRepo = new ProgrammingRepository();
@@ -336,13 +338,24 @@ namespace XP3.Data
                         nomeLista = cmdName.ExecuteScalar()?.ToString() ?? "";
                     }
 
-                    bool usarOrdenacaoOriginal = (!config.ProgramacaoAtiva && nomeLista.ToUpper() == "AESCOLHER");
+                    bool ehAEscolher = string.Equals(nomeLista?.Trim(), "AESCOLHER", StringComparison.OrdinalIgnoreCase);
+                    bool usarOrdenacaoOriginal = (!config.ProgramacaoAtiva && ehAEscolher);
                     intercalarMenosEMaisTocadas = !usarOrdenacaoOriginal;
                     DateTime dataLimite = DateTime.Now.AddMinutes(-config.TempoMudaLista);
                     DateTime limiteRepeticao = DateTime.Now.AddHours(-24);
 
+                    if (ehAEscolher)
+                    {
+                        using (var countCmd = new SQLiteCommand("SELECT COUNT(*) FROM LisMus WHERE Lista = @listaId", conn))
+                        {
+                            countCmd.Parameters.AddWithValue("@listaId", playlistId);
+                            long quantidadePersistida = Convert.ToInt64(countCmd.ExecuteScalar());
+                            Debug.WriteLine($"[AE-PERSIST] Evento=Carregamento ListaId={playlistId} QuantidadePersistida={quantidadePersistida}");
+                        }
+                    }
+
                     // 2. ATUALIZAMOS O SELECT: IncluÃ­mos m.CutIni e m.CutFim no final
-                    string colunas = "m.ID, m.Nome, m.Lugar, m.Tempo, b.ID as BandId, b.Nome as BandName, p.ID as PaisId, p.Nome as PaisNome, m.CutIni, m.CutFim, m.VideoPath, COALESCE(m.Equalizacao, 0) as Equalizacao, COALESCE(m.EqualizacaoAtiva, 1) as EqualizacaoAtiva, COALESCE(m.EqMus0, 0) as EqMus0, COALESCE(m.EqMus1, 0) as EqMus1, COALESCE(m.EqMus2, 0) as EqMus2, COALESCE(m.EqMus3, 0) as EqMus3, COALESCE(m.EqMus4, 0) as EqMus4, COALESCE(m.EqMus5, 0) as EqMus5, COALESCE(m.EqMus6, 0) as EqMus6, COALESCE(m.EqMus7, 0) as EqMus7, COALESCE(m.EqMus8, 0) as EqMus8, COALESCE(m.EqMus9, 0) as EqMus9, COALESCE(m.vez, 0) as Vez, COALESCE(m.Pular, 0) as Pular, COALESCE(m.Pulado, 0) as Pulado, m.MaxVol, m.TocadoEmG, hult.UltimaConclusaoEm AS UltimaConclusaoEm";
+                    string colunas = "m.ID, m.Nome, m.Lugar, m.Tempo, b.ID as BandId, b.Nome as BandName, p.ID as PaisId, p.Nome as PaisNome, m.CutIni, m.CutFim, m.VideoPath, COALESCE(m.Equalizacao, 0) as Equalizacao, COALESCE(m.EqualizacaoAtiva, 1) as EqualizacaoAtiva, COALESCE(m.EqMus0, 0) as EqMus0, COALESCE(m.EqMus1, 0) as EqMus1, COALESCE(m.EqMus2, 0) as EqMus2, COALESCE(m.EqMus3, 0) as EqMus3, COALESCE(m.EqMus4, 0) as EqMus4, COALESCE(m.EqMus5, 0) as EqMus5, COALESCE(m.EqMus6, 0) as EqMus6, COALESCE(m.EqMus7, 0) as EqMus7, COALESCE(m.vez, 0) as Vez, COALESCE(m.Pular, 0) as Pular, COALESCE(m.Pulado, 0) as Pulado, m.MaxVol, m.TocadoEmG, m.LoudnessLufs, m.TruePeakDb, m.LoudnessAnalysisVersion, m.LoudnessAnalyzedAt, hult.UltimaConclusaoEm AS UltimaConclusaoEm";
                     string sql;
 
                     if (usarOrdenacaoOriginal)
@@ -357,12 +370,17 @@ namespace XP3.Data
                         ) hult ON hult.Musica = m.ID
                         JOIN LisMus lm ON m.ID = lm.Musica 
                         WHERE lm.Lista = @listaId
-                        AND (m.TocadoEmG IS NULL OR m.TocadoEmG <= @limiteRepeticao)
                         GROUP BY m.ID ORDER BY b.Nome ASC, m.Nome ASC";
                     }
                     else
                     {
-                        string filtroTempo = config.ProgramacaoAtiva ? "AND (m.TocadoEmG IS NULL OR m.TocadoEmG <= @dataLimite)" : "";
+                        string excecaoRetomada = trackIdParaRetomada.HasValue ? " OR m.ID = @trackIdRetomada" : string.Empty;
+                        string filtroTempo = config.ProgramacaoAtiva && !ehAEscolher
+                            ? $"AND ((m.TocadoEmG IS NULL OR m.TocadoEmG <= @dataLimite){excecaoRetomada})"
+                            : "";
+                        string filtroRepeticao = ehAEscolher
+                            ? ""
+                            : $"AND ((m.TocadoEmG IS NULL OR m.TocadoEmG <= @limiteRepeticao){excecaoRetomada})";
                         sql = $@"SELECT {colunas} FROM Musica m 
                         LEFT JOIN Banda b ON m.Banda = b.ID 
                         LEFT JOIN Pais p ON b.Pais = p.ID
@@ -373,7 +391,7 @@ namespace XP3.Data
                         ) hult ON hult.Musica = m.ID
                         JOIN LisMus lm ON m.ID = lm.Musica 
                         WHERE lm.Lista = @listaId {filtroTempo}
-                        AND (m.TocadoEmG IS NULL OR m.TocadoEmG <= @limiteRepeticao)
+                        {filtroRepeticao}
                         GROUP BY m.ID ORDER BY m.vez ASC, m.TocadoEmG ASC";
                     }
 
@@ -383,6 +401,7 @@ namespace XP3.Data
                         cmd.Parameters.AddWithValue("@listaId", playlistId);
                         if (sql.Contains("@dataLimite")) cmd.Parameters.AddWithValue("@dataLimite", dataLimite.ToString("yyyy-MM-dd HH:mm:ss"));
                         cmd.Parameters.AddWithValue("@limiteRepeticao", limiteRepeticao.ToString("yyyy-MM-dd HH:mm:ss"));
+                        if (sql.Contains("@trackIdRetomada")) cmd.Parameters.AddWithValue("@trackIdRetomada", trackIdParaRetomada.Value);
 
                         using (var reader = cmd.ExecuteReader())
                         {
@@ -419,6 +438,10 @@ namespace XP3.Data
                                 t.Pulado = Convert.ToInt32(reader["Pulado"]);
                                 t.MaxVol = NormalizarMaxVolNullable(LerDoubleNullable(reader, "MaxVol"));
                                 t.LastPlayedAt = LerDataHora(reader["TocadoEmG"]);
+                                t.LoudnessLufs = LerDoubleNullable(reader, "LoudnessLufs");
+                                t.TruePeakDb = LerDoubleNullable(reader, "TruePeakDb");
+                                t.LoudnessAnalysisVersion = LerIntNullable(reader, "LoudnessAnalysisVersion");
+                                t.LoudnessAnalyzedAt = LerDataHora(reader["LoudnessAnalyzedAt"]);
                                 t.UltimaConclusaoEm = LerDataHora(reader["UltimaConclusaoEm"]);
                                 if (total < 3)
                                 {
@@ -437,6 +460,10 @@ namespace XP3.Data
                             }
 
                             Debug.WriteLine($"[VEZ][Playlist] playlistId={playlistId}; total={total}; comVez={comVez}; maxVez={maxVez}");
+                            if (ehAEscolher)
+                            {
+                                Debug.WriteLine($"[AE-PERSIST] Evento=Carregamento ListaId={playlistId} QuantidadeExibida={total}");
+                            }
                         }
                     }
                 }
@@ -463,7 +490,7 @@ namespace XP3.Data
                     DateTime dataLimite = DateTime.Now.AddMinutes(-config.TempoMudaLista);
                     DateTime limiteRepeticao = DateTime.Now.AddHours(-24);
 
-                    string colunas = "m.ID, m.Nome, m.Lugar, m.Tempo, b.ID as BandId, b.Nome as BandName, p.ID as PaisId, p.Nome as PaisNome, m.CutIni, m.CutFim, m.VideoPath, COALESCE(m.Equalizacao, 0) as Equalizacao, COALESCE(m.EqualizacaoAtiva, 1) as EqualizacaoAtiva, COALESCE(m.EqMus0, 0) as EqMus0, COALESCE(m.EqMus1, 0) as EqMus1, COALESCE(m.EqMus2, 0) as EqMus2, COALESCE(m.EqMus3, 0) as EqMus3, COALESCE(m.EqMus4, 0) as EqMus4, COALESCE(m.EqMus5, 0) as EqMus5, COALESCE(m.EqMus6, 0) as EqMus6, COALESCE(m.EqMus7, 0) as EqMus7, COALESCE(m.EqMus8, 0) as EqMus8, COALESCE(m.EqMus9, 0) as EqMus9, COALESCE(m.vez, 0) as Vez, COALESCE(m.Pular, 0) as Pular, COALESCE(m.Pulado, 0) as Pulado, m.MaxVol, m.TocadoEmG, hult.UltimaConclusaoEm AS UltimaConclusaoEm";
+                    string colunas = "m.ID, m.Nome, m.Lugar, m.Tempo, b.ID as BandId, b.Nome as BandName, p.ID as PaisId, p.Nome as PaisNome, m.CutIni, m.CutFim, m.VideoPath, COALESCE(m.Equalizacao, 0) as Equalizacao, COALESCE(m.EqualizacaoAtiva, 1) as EqualizacaoAtiva, COALESCE(m.EqMus0, 0) as EqMus0, COALESCE(m.EqMus1, 0) as EqMus1, COALESCE(m.EqMus2, 0) as EqMus2, COALESCE(m.EqMus3, 0) as EqMus3, COALESCE(m.EqMus4, 0) as EqMus4, COALESCE(m.EqMus5, 0) as EqMus5, COALESCE(m.EqMus6, 0) as EqMus6, COALESCE(m.EqMus7, 0) as EqMus7, COALESCE(m.EqMus8, 0) as EqMus8, COALESCE(m.EqMus9, 0) as EqMus9, COALESCE(m.vez, 0) as Vez, COALESCE(m.Pular, 0) as Pular, COALESCE(m.Pulado, 0) as Pulado, m.MaxVol, m.TocadoEmG, m.LoudnessLufs, m.TruePeakDb, m.LoudnessAnalysisVersion, m.LoudnessAnalyzedAt, hult.UltimaConclusaoEm AS UltimaConclusaoEm";
                     string filtroTempo = config.ProgramacaoAtiva ? "AND (m.TocadoEmG IS NULL OR m.TocadoEmG <= @dataLimite)" : "";
                     string sql = $@"SELECT {colunas} FROM Musica m 
                         LEFT JOIN Banda b ON m.Banda = b.ID 
@@ -513,6 +540,10 @@ namespace XP3.Data
                                 t.Pulado = Convert.ToInt32(reader["Pulado"]);
                                 t.MaxVol = NormalizarMaxVolNullable(LerDoubleNullable(reader, "MaxVol"));
                                 t.LastPlayedAt = LerDataHora(reader["TocadoEmG"]);
+                                t.LoudnessLufs = LerDoubleNullable(reader, "LoudnessLufs");
+                                t.TruePeakDb = LerDoubleNullable(reader, "TruePeakDb");
+                                t.LoudnessAnalysisVersion = LerIntNullable(reader, "LoudnessAnalysisVersion");
+                                t.LoudnessAnalyzedAt = LerDataHora(reader["LoudnessAnalyzedAt"]);
                                 t.UltimaConclusaoEm = LerDataHora(reader["UltimaConclusaoEm"]);
                                 if (total < 3)
                                 {
@@ -711,6 +742,55 @@ namespace XP3.Data
             }
         }
 
+        public bool AtualizarLoudnessMusica(int musicaId, double loudnessLufs, double truePeakDb, int analysisVersion, DateTime analyzedAt)
+        {
+            if (musicaId <= 0 || double.IsNaN(loudnessLufs) || double.IsInfinity(loudnessLufs) ||
+                double.IsNaN(truePeakDb) || double.IsInfinity(truePeakDb))
+                return false;
+
+            using (var conn = Database.GetConnection())
+            {
+                conn.Open();
+                using (var cmd = new SQLiteCommand(@"
+                    UPDATE Musica
+                    SET LoudnessLufs = @lufs,
+                        TruePeakDb = @truePeakDb,
+                        LoudnessAnalysisVersion = @version,
+                        LoudnessAnalyzedAt = @analyzedAt
+                    WHERE ID = @id", conn))
+                {
+                    cmd.Parameters.AddWithValue("@id", musicaId);
+                    cmd.Parameters.AddWithValue("@lufs", loudnessLufs);
+                    cmd.Parameters.AddWithValue("@truePeakDb", truePeakDb);
+                    cmd.Parameters.AddWithValue("@version", analysisVersion);
+                    cmd.Parameters.AddWithValue("@analyzedAt", analyzedAt.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture));
+                    return cmd.ExecuteNonQuery() > 0;
+                }
+            }
+        }
+
+        public bool LimparAnaliseLoudnessMusica(int musicaId)
+        {
+            if (musicaId <= 0)
+                return false;
+
+            using (var conn = Database.GetConnection())
+            {
+                conn.Open();
+                using (var cmd = new SQLiteCommand(@"
+                    UPDATE Musica
+                    SET LoudnessLufs = NULL,
+                        TruePeakDb = NULL,
+                        LoudnessAnalysisVersion = NULL,
+                        LoudnessAnalyzedAt = NULL
+                    WHERE ID = @id", conn))
+                {
+                    cmd.Parameters.AddWithValue("@id", musicaId);
+                    return cmd.ExecuteNonQuery() > 0;
+                }
+            }
+        }
+
         public void RecalcularListaMinMaxVol(int listaId)
         {
             using (var conn = Database.GetConnection())
@@ -835,7 +915,7 @@ namespace XP3.Data
             using (var conn = Database.GetConnection())
             {
                 conn.Open();
-                using (var cmd = new SQLiteCommand("SELECT m.ID, m.Nome, m.Lugar, m.Banda, m.VideoPath, COALESCE(m.Equalizacao, 0), COALESCE(m.EqualizacaoAtiva, 1), COALESCE(m.EqMus0, 0), COALESCE(m.EqMus1, 0), COALESCE(m.EqMus2, 0), COALESCE(m.EqMus3, 0), COALESCE(m.EqMus4, 0), COALESCE(m.EqMus5, 0), COALESCE(m.EqMus6, 0), COALESCE(m.EqMus7, 0), COALESCE(m.EqMus8, 0), COALESCE(m.EqMus9, 0), COALESCE(m.Vez, 0) as Vez, COALESCE(m.Pular, 0), COALESCE(m.Pulado, 0), m.MaxVol, hult.UltimaConclusaoEm AS UltimaConclusaoEm FROM Musica m LEFT JOIN (SELECT Musica, MAX(DataHora) AS UltimaConclusaoEm FROM HistoricoMusicaTocada GROUP BY Musica) hult ON hult.Musica = m.ID WHERE m.ID = @id", conn))
+                using (var cmd = new SQLiteCommand("SELECT m.ID, m.Nome, m.Lugar, m.Banda, m.VideoPath, COALESCE(m.Equalizacao, 0), COALESCE(m.EqualizacaoAtiva, 1), COALESCE(m.EqMus0, 0), COALESCE(m.EqMus1, 0), COALESCE(m.EqMus2, 0), COALESCE(m.EqMus3, 0), COALESCE(m.EqMus4, 0), COALESCE(m.EqMus5, 0), COALESCE(m.EqMus6, 0), COALESCE(m.EqMus7, 0), COALESCE(m.EqMus8, 0), COALESCE(m.EqMus9, 0), COALESCE(m.Vez, 0) as Vez, COALESCE(m.Pular, 0), COALESCE(m.Pulado, 0), m.MaxVol, m.LoudnessLufs, m.TruePeakDb, m.LoudnessAnalysisVersion, m.LoudnessAnalyzedAt, hult.UltimaConclusaoEm AS UltimaConclusaoEm FROM Musica m LEFT JOIN (SELECT Musica, MAX(DataHora) AS UltimaConclusaoEm FROM HistoricoMusicaTocada GROUP BY Musica) hult ON hult.Musica = m.ID WHERE m.ID = @id", conn))
                 {
                     cmd.Parameters.AddWithValue("@id", id);
                     using (var reader = cmd.ExecuteReader())
@@ -856,6 +936,10 @@ namespace XP3.Data
                                 Pular = reader.IsDBNull(18) ? 0 : reader.GetInt32(18),
                                 Pulado = reader.IsDBNull(19) ? 0 : reader.GetInt32(19),
                                 MaxVol = NormalizarMaxVolNullable(LerDoubleNullable(reader, "MaxVol")),
+                                LoudnessLufs = LerDoubleNullable(reader, "LoudnessLufs"),
+                                TruePeakDb = LerDoubleNullable(reader, "TruePeakDb"),
+                                LoudnessAnalysisVersion = LerIntNullable(reader, "LoudnessAnalysisVersion"),
+                                LoudnessAnalyzedAt = LerDataHora(reader["LoudnessAnalyzedAt"]),
                                 UltimaConclusaoEm = LerDataHora(reader["UltimaConclusaoEm"]),
                             };
                         }
@@ -1598,6 +1682,26 @@ VALUES (@musica, @dataHora, @lista, 'RUNTIME');", connection, transaction))
             }
         }
 
+        public bool RenamePlaylist(int playlistId, string novoNome)
+        {
+            novoNome = (novoNome ?? string.Empty).Trim();
+            if (playlistId <= 0 || string.IsNullOrWhiteSpace(novoNome))
+            {
+                return false;
+            }
+
+            using (var conn = Database.GetConnection())
+            {
+                conn.Open();
+                using (var cmd = new SQLiteCommand("UPDATE Lista SET Nome = @nome WHERE ID = @id", conn))
+                {
+                    cmd.Parameters.AddWithValue("@nome", novoNome);
+                    cmd.Parameters.AddWithValue("@id", playlistId);
+                    return cmd.ExecuteNonQuery() == 1;
+                }
+            }
+        }
+
         public List<Track> GetAllTracksForPlaylistEditor()
         {
             var tracks = new List<Track>();
@@ -2110,6 +2214,42 @@ VALUES (@musica, @dataHora, @lista, 'RUNTIME');", connection, transaction))
             _maxVolColumnsChecked = true;
         }
 
+        private void EnsureLoudnessColumns()
+        {
+            if (_loudnessColumnsChecked) return;
+
+            using (var conn = Database.GetConnection())
+            {
+                conn.Open();
+
+                if (!ColumnExists(conn, "Musica", "LoudnessLufs"))
+                {
+                    using (var cmd = new SQLiteCommand("ALTER TABLE Musica ADD COLUMN LoudnessLufs REAL NULL", conn))
+                        cmd.ExecuteNonQuery();
+                }
+
+                if (!ColumnExists(conn, "Musica", "TruePeakDb"))
+                {
+                    using (var cmd = new SQLiteCommand("ALTER TABLE Musica ADD COLUMN TruePeakDb REAL NULL", conn))
+                        cmd.ExecuteNonQuery();
+                }
+
+                if (!ColumnExists(conn, "Musica", "LoudnessAnalysisVersion"))
+                {
+                    using (var cmd = new SQLiteCommand("ALTER TABLE Musica ADD COLUMN LoudnessAnalysisVersion INTEGER NULL", conn))
+                        cmd.ExecuteNonQuery();
+                }
+
+                if (!ColumnExists(conn, "Musica", "LoudnessAnalyzedAt"))
+                {
+                    using (var cmd = new SQLiteCommand("ALTER TABLE Musica ADD COLUMN LoudnessAnalyzedAt TEXT NULL", conn))
+                        cmd.ExecuteNonQuery();
+                }
+            }
+
+            _loudnessColumnsChecked = true;
+        }
+
         private void EnsureMaxVolLegacyValuesFixed()
         {
             if (_maxVolLegacyValuesChecked) return;
@@ -2184,6 +2324,23 @@ VALUES (@musica, @dataHora, @lista, 'RUNTIME');", connection, transaction))
             if (valor == null || valor == DBNull.Value) return null;
             if (double.TryParse(valor.ToString(), out double resultado)) return resultado;
             return null;
+        }
+
+        private static int? LerIntNullable(SQLiteDataReader reader, string columnName)
+        {
+            if (reader == null || string.IsNullOrWhiteSpace(columnName)) return null;
+            object valor = null;
+            try
+            {
+                valor = reader[columnName];
+            }
+            catch
+            {
+                return null;
+            }
+
+            if (valor == null || valor == DBNull.Value) return null;
+            return int.TryParse(valor.ToString(), out int resultado) ? resultado : (int?)null;
         }
 
         private static double? NormalizarMaxVolNullable(double? valor)

@@ -256,6 +256,7 @@
       <SubType>UserControl</SubType>
     </Compile>
     <Compile Include="Models\Track.cs" />
+    <Compile Include="Models\LoudnessAnalysisResult.cs" />
     <Compile Include="Models\Band.cs" />
     <Compile Include="Models\Playlist.cs" />
     <Compile Include="Data\Database.cs" />
@@ -267,6 +268,7 @@
     <Compile Include="Services\KeyPollingService.cs" />
     <Compile Include="Services\LogService.cs" />
     <Compile Include="Services\SampleAggregator.cs" />
+    <Compile Include="Services\LoudnessAnalysisService.cs" />
     <Compile Include="Services\SilenceDetector.cs" />
     <Compile Include="Services\BrowserFeatureControl.cs" />
     <Compile Include="Services\EqualizerSampleProvider.cs" />
@@ -377,5 +379,10 @@
   </ItemGroup>
   <ItemGroup>
     <Compile Include="Services\KeyMonitorService.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="Forms\NovoPaisForm.cs">
+      <SubType>Form</SubType>
+    </Compile>
   </ItemGroup>
 </Project>
