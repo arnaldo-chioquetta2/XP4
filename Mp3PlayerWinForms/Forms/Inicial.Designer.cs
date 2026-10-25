@@ -43,6 +43,7 @@ namespace XP3.Forms
             this.lblTempoAtual = new System.Windows.Forms.Label();
             this.lblTrackCount = new System.Windows.Forms.Label();
             this.lblPlaylistTitle = new System.Windows.Forms.Label();
+            this.btnVerLog = new System.Windows.Forms.Button();
             this.timerProgresso = new System.Windows.Forms.Timer(this.components);
             this.pnlControls.SuspendLayout();
             this.pnlHeader.SuspendLayout();
@@ -242,6 +243,7 @@ namespace XP3.Forms
             // 
             this.pnlHeader.BackColor = System.Drawing.Color.FromArgb(((int)(((byte)(35)))), ((int)(((byte)(35)))), ((int)(((byte)(38)))));
             this.pnlHeader.Controls.Add(this.chkToggleProg);
+            this.pnlHeader.Controls.Add(this.btnVerLog);
             this.pnlHeader.Controls.Add(this.button1);
             this.pnlHeader.Controls.Add(this.lblTempoAtual);
             this.pnlHeader.Controls.Add(this.lblTrackCount);
@@ -294,6 +296,18 @@ namespace XP3.Forms
             this.lblTempoAtual.Text = "00:00 / 00:00";
             this.lblTempoAtual.TextAlign = System.Drawing.ContentAlignment.MiddleRight;
             this.lblTempoAtual.MouseDown += new System.Windows.Forms.MouseEventHandler(this.lblTempoAtual_MouseDown);
+            // btnVerLog
+            this.btnVerLog.Anchor = ((System.Windows.Forms.AnchorStyles)((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Right)));
+            this.btnVerLog.BackColor = System.Drawing.Color.FromArgb(60, 60, 60);
+            this.btnVerLog.FlatStyle = System.Windows.Forms.FlatStyle.Flat;
+            this.btnVerLog.ForeColor = System.Drawing.Color.White;
+            this.btnVerLog.Location = new System.Drawing.Point(485, 4);
+            this.btnVerLog.Name = "btnVerLog";
+            this.btnVerLog.Size = new System.Drawing.Size(72, 30);
+            this.btnVerLog.TabIndex = 6;
+            this.btnVerLog.Text = "VER LOG";
+            this.btnVerLog.UseVisualStyleBackColor = false;
+            this.btnVerLog.Click += new System.EventHandler(this.btnVerLog_Click);
             // 
             // lblTrackCount
             // 
@@ -367,6 +381,7 @@ namespace XP3.Forms
         private System.Windows.Forms.CheckBox chkToggleProg;
         private System.Windows.Forms.Label lblStatusCue;
         private System.Windows.Forms.Label lblTempoAtual;
+        private System.Windows.Forms.Button btnVerLog;
 
     }
 }

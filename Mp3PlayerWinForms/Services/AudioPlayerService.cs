@@ -533,6 +533,8 @@ namespace XP3.Services
             {
                 string caminho = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "debug_audio_log.txt");
                 File.AppendAllText(caminho, $"{DateTime.Now:HH:mm:ss.fff}: {mensagem}{Environment.NewLine}");
+                if (mensagem != null && mensagem.Contains("[INDEX-SYNC]"))
+                    System.Diagnostics.Debug.WriteLine(mensagem);
             }
             catch { }
         }
