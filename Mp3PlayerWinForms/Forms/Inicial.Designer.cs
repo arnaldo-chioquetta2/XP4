@@ -38,6 +38,8 @@ namespace XP3.Forms
             this.btnPlay = new System.Windows.Forms.Button();
             this.btnPause = new System.Windows.Forms.Button();
             this.pnlHeader = new System.Windows.Forms.Panel();
+            this.pnlProgress = new System.Windows.Forms.Panel();
+            this.pnlSpectrumHost = new System.Windows.Forms.Panel();
             this.chkToggleProg = new System.Windows.Forms.CheckBox();
             this.button1 = new System.Windows.Forms.Button();
             this.lblTempoAtual = new System.Windows.Forms.Label();
@@ -47,6 +49,8 @@ namespace XP3.Forms
             this.timerProgresso = new System.Windows.Forms.Timer(this.components);
             this.pnlControls.SuspendLayout();
             this.pnlHeader.SuspendLayout();
+            this.pnlProgress.SuspendLayout();
+            this.pnlSpectrumHost.SuspendLayout();
             this.SuspendLayout();
             // 
             // lvTracks
@@ -253,6 +257,24 @@ namespace XP3.Forms
             this.pnlHeader.Name = "pnlHeader";
             this.pnlHeader.Size = new System.Drawing.Size(800, 41);
             this.pnlHeader.TabIndex = 6;
+            //
+            // pnlSpectrumHost
+            //
+            this.pnlSpectrumHost.BackColor = System.Drawing.Color.Black;
+            this.pnlSpectrumHost.Dock = System.Windows.Forms.DockStyle.Bottom;
+            this.pnlSpectrumHost.Location = new System.Drawing.Point(0, 330);
+            this.pnlSpectrumHost.Name = "pnlSpectrumHost";
+            this.pnlSpectrumHost.Size = new System.Drawing.Size(800, 120);
+            this.pnlSpectrumHost.TabIndex = 7;
+            //
+            // pnlProgress
+            //
+            this.pnlProgress.BackColor = System.Drawing.Color.FromArgb(20, 20, 20);
+            this.pnlProgress.Dock = System.Windows.Forms.DockStyle.Bottom;
+            this.pnlProgress.Location = new System.Drawing.Point(0, 306);
+            this.pnlProgress.Name = "pnlProgress";
+            this.pnlProgress.Size = new System.Drawing.Size(800, 24);
+            this.pnlProgress.TabIndex = 8;
             // 
             // chkToggleProg
             // 
@@ -340,7 +362,9 @@ namespace XP3.Forms
             this.ClientSize = new System.Drawing.Size(800, 450);
             this.Controls.Add(this.lvTracks);
             this.Controls.Add(this.pnlHeader);
+            this.Controls.Add(this.pnlProgress);
             this.Controls.Add(this.pnlControls);
+            this.Controls.Add(this.pnlSpectrumHost);
             this.Icon = ((System.Drawing.Icon)(resources.GetObject("$this.Icon")));
             this.Name = "Inicial";
             this.StartPosition = System.Windows.Forms.FormStartPosition.CenterScreen;
@@ -350,6 +374,8 @@ namespace XP3.Forms
             this.pnlControls.PerformLayout();
             this.pnlHeader.ResumeLayout(false);
             this.pnlHeader.PerformLayout();
+            this.pnlProgress.ResumeLayout(false);
+            this.pnlSpectrumHost.ResumeLayout(false);
             this.ResumeLayout(false);
 
         }
@@ -374,6 +400,8 @@ namespace XP3.Forms
         private System.Windows.Forms.Button btnBandas;
         private System.Windows.Forms.Button btnScan;
         private System.Windows.Forms.Panel pnlHeader;
+        private System.Windows.Forms.Panel pnlProgress;
+        private System.Windows.Forms.Panel pnlSpectrumHost;
         private System.Windows.Forms.Label lblPlaylistTitle;
         private System.Windows.Forms.Label lblTrackCount;
         private System.Windows.Forms.Timer timerProgresso;

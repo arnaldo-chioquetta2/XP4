@@ -17,6 +17,11 @@ namespace XP3.Services
 
         public int UltimasMusicasInseridas { get; private set; }
         public IReadOnlyList<int> UltimosTrackIdsInseridos => _ultimosTrackIdsInseridos;
+        public int ArquivosEncontrados { get; private set; }
+        public int ArquivosJaExistentes { get; private set; }
+        public int ArquivosNovos { get; private set; }
+        public int ArquivosAssociadosAEscolher { get; private set; }
+        public int FalhasImportacao { get; private set; }
         private readonly List<int> _ultimosTrackIdsInseridos = new List<int>();
 
         public FolderScannerService()
@@ -31,8 +36,14 @@ namespace XP3.Services
 
         public void ScanFolder(string folderPath, IProgress<int> progress, IProgress<string> log, int? paisId)
         {
+            ScanFolder(folderPath, progress, log, paisId, false);
+        }
+
+        public void ScanFolder(string folderPath, IProgress<int> progress, IProgress<string> log, int? paisId, bool simplificacoesArabesConfirmadas)
+        {
             UltimasMusicasInseridas = 0;
             _ultimosTrackIdsInseridos.Clear();
+            ResetarContadores();
             // Instanciamos o detector para usar durante a varredura
             var detector = new Services.SilenceDetector();
 
@@ -43,6 +54,7 @@ namespace XP3.Services
 
             RegistrarLog(log, "=== INICIANDO CATALOGAÇÃO LOCAL (COM AUTO-CUE) ===");
             RegistrarLog(log, $"Pasta selecionada: {folderPath}");
+            RegistrarDiagnostico(log, $"[SCANNER-IMPORTACAO] Evento=Inicio Pasta={folderPath} Modo=ESCANEAMENTO SimplificarArabe=False");
 
             int playlistId = _repo.GetOrCreatePlaylist("AEscolher");
             var dirInfo = new DirectoryInfo(folderPath);
@@ -68,7 +80,7 @@ namespace XP3.Services
                 int cFim = detector.AnalisarCutFim(file.FullName);
 
                 // CHAMA O MÉTODO COM OS 7 PARÂMETROS AGORA
-                ProcessFile(file, bandName, songTitle, playlistId, log, cIni, cFim, paisId);
+                ProcessFile(file, bandName, songTitle, playlistId, log, cIni, cFim, paisId, simplificacoesArabesConfirmadas);
                 progress.Report(5);
             }
 
@@ -92,7 +104,7 @@ namespace XP3.Services
                     int cFim = detector.AnalisarCutFim(file.FullName);
 
                     // CHAMA O MÉTODO COM OS 7 PARÂMETROS
-                    ProcessFile(file, bandName, songTitle, playlistId, log, cIni, cFim, paisId);
+                    ProcessFile(file, bandName, songTitle, playlistId, log, cIni, cFim, paisId, simplificacoesArabesConfirmadas);
                 }
 
                 int pct = 10 + (int)((double)dirIdx / subDirs.Length * 90);
@@ -100,6 +112,7 @@ namespace XP3.Services
             }
 
             RegistrarLog(log, $"=== CATALOGAÇÃO FINALIZADA. Total: {_arquivosProcessados} músicas. ===");
+            RegistrarDiagnostico(log, $"[SCANNER-IMPORTACAO] Evento=Conclusao Encontrados={ArquivosEncontrados} Novos={ArquivosNovos} JaExistentes={ArquivosJaExistentes} AssociadosAEscolher={ArquivosAssociadosAEscolher} Falhas={FalhasImportacao}");
             SalvarLogEmDisco("log_scan_local.txt");
         }
 
@@ -110,8 +123,14 @@ namespace XP3.Services
 
         public void ImportarEscanear(string pastaOrigem, string pastaBase, IProgress<int> progress, IProgress<string> log, int? paisId)
         {
+            ImportarEscanear(pastaOrigem, pastaBase, progress, log, paisId, false);
+        }
+
+        public void ImportarEscanear(string pastaOrigem, string pastaBase, IProgress<int> progress, IProgress<string> log, int? paisId, bool simplificacoesArabesConfirmadas)
+        {
             UltimasMusicasInseridas = 0;
             _ultimosTrackIdsInseridos.Clear();
+            ResetarContadores();
             // Instanciamos o detector aqui para uso no loop
             var detector = new SilenceDetector();
 
@@ -128,6 +147,7 @@ namespace XP3.Services
             if (!dirOrigem.Exists) { RegistrarLog(log, "ERRO CRÍTICO: Pasta origem sumiu."); return; }
 
             RegistrarLog(log, $"ORIGEM: {dirOrigem.FullName}");
+            RegistrarDiagnostico(log, $"[SCANNER-IMPORTACAO] Evento=Inicio Pasta={dirOrigem.FullName} Modo=IMPORTACAO SugestoesArabeConfirmadas={simplificacoesArabesConfirmadas}");
 
             // 2. Define o Destino (Nome da pasta vira nome da Banda)
             string nomeBandaSujo = dirOrigem.Name;
@@ -155,6 +175,7 @@ namespace XP3.Services
             var arquivos = dirOrigem.GetFiles("*.mp3");
             int total = arquivos.Length;
             int contadorNomeRuim = 1;
+            RegistrarDiagnostico(log, $"[SCANNER-IMPORTACAO] Evento=Descoberta ArquivosEncontrados={total}");
             int playlistId = _repo.GetOrCreatePlaylist("AEscolher");
 
             for (int i = 0; i < total; i++)
@@ -164,16 +185,21 @@ namespace XP3.Services
                 {
                     // A) Normaliza nome do arquivo
                     string nomeOriginal = Path.GetFileNameWithoutExtension(arquivo.Name);
-                    string nomeNormalizado = NormalizarNome(nomeOriginal);
+                    string nomeNormalizado = simplificacoesArabesConfirmadas
+                        ? nomeOriginal
+                        : NormalizarNome(nomeOriginal);
 
                     if (string.IsNullOrWhiteSpace(nomeNormalizado) || nomeNormalizado.Replace("_", "").Length == 0)
                         nomeNormalizado = $"Faixa_{contadorNomeRuim++}";
 
-                    string novoNomeComExtensao = nomeNormalizado + ".mp3";
+                    string nomeSolicitado = nomeNormalizado + Path.GetExtension(arquivo.Name);
+                    string novoNomeComExtensao = simplificacoesArabesConfirmadas
+                        ? ArabicFilenameSimplifier.GetFirstAvailableFileName(caminhoDestinoBanda, nomeSolicitado)
+                        : nomeNormalizado + ".mp3";
                     string caminhoFinal = Path.Combine(caminhoDestinoBanda, novoNomeComExtensao);
 
                     // B) Trata duplicidade
-                    if (File.Exists(caminhoFinal))
+                    if (!simplificacoesArabesConfirmadas && File.Exists(caminhoFinal))
                     {
                         int dup = 1;
                         string tempNome = nomeNormalizado;
@@ -188,6 +214,7 @@ namespace XP3.Services
                     // C) Move fisicamente
                     File.Move(arquivo.FullName, caminhoFinal);
                     RegistrarLog(log, $"[MOVIDO] {Path.GetFileName(caminhoFinal)}");
+                    RegistrarDiagnostico(log, $"[SCANNER-IMPORTACAO] Evento=AposPrevia Confirmada={simplificacoesArabesConfirmadas} CaminhoFinal={caminhoFinal}");
 
                     // --- NOVO: D) ANÁLISE DE SILÊNCIO (AUTO-CUE) ---
                     // Analisamos o arquivo JÁ na pasta de destino para garantir o caminho final
@@ -204,18 +231,21 @@ namespace XP3.Services
 
                     // IMPORTANTE: Aqui você precisará ajustar o seu método ProcessFile 
                     // para aceitar os parâmetros cIni e cFim e gravá-los no INSERT do banco.
-                    ProcessFile(novoFile, nomeBandaLimpo, tituloMusica, playlistId, log, cIni, cFim, paisId);
+                    ProcessFile(novoFile, nomeBandaLimpo, tituloMusica, playlistId, log, cIni, cFim, paisId, simplificacoesArabesConfirmadas);
 
                     progress.Report((int)((double)(i + 1) / total * 100));
                 }
                 catch (Exception ex)
                 {
+                    FalhasImportacao++;
                     RegistrarLog(log, $"!!! ERRO AO PROCESSAR '{arquivo.Name}': {ex.Message}");
+                    RegistrarDiagnostico(log, $"[SCANNER-IMPORTACAO] Evento=Falha Etapa=MovimentacaoOuProcessamento Arquivo={arquivo.FullName} Motivo={ex.Message}");
                 }
             }
 
             RegistrarLog(log, "==========================================");
             RegistrarLog(log, "IMPORTAÇÃO CONCLUÍDA COM SUCESSO.");
+            RegistrarDiagnostico(log, $"[SCANNER-IMPORTACAO] Evento=Conclusao Encontrados={ArquivosEncontrados} Novos={ArquivosNovos} JaExistentes={ArquivosJaExistentes} AssociadosAEscolher={ArquivosAssociadosAEscolher} Falhas={FalhasImportacao}");
             SalvarLogEmDisco("log_importacao.txt");
         }
         private void TratarNomeBandaMusica(ref string bandName, ref string songTitle)
@@ -231,17 +261,21 @@ namespace XP3.Services
             }
         }
 
-        private void ProcessFile(FileInfo fileInfo, string bandName, string songTitle, int playlistId, IProgress<string> log, int cutIni, int cutFim, int? paisId)
+        private void ProcessFile(FileInfo fileInfo, string bandName, string songTitle, int playlistId, IProgress<string> log, int cutIni, int cutFim, int? paisId, bool simplificacoesArabesConfirmadas)
         {
             try
             {
                 fileInfo.Refresh();
+                ArquivosEncontrados++;
+                RegistrarDiagnostico(log, $"[SCANNER-IMPORTACAO] Evento=ProcessFile CaminhoFinal={fileInfo.FullName} Resultado=INICIADO");
 
                 // --- NOVO: VERIFICAÇÃO DE DUPLICIDADE ---
                 // Se o caminho do arquivo já existe no banco, não fazemos nada.
                 if (_repo.ExistePorCaminho(fileInfo.FullName))
                 {
+                    ArquivosJaExistentes++;
                     RegistrarLog(log, $"PULADO: '{songTitle}' (Já cadastrado)");
+                    RegistrarDiagnostico(log, $"[SCANNER-IMPORTACAO] Evento=Persistencia CaminhoFinal={fileInfo.FullName} NovoRegistro=False Resultado=JA_EXISTENTE");
                     return;
                 }
                 // ----------------------------------------
@@ -249,8 +283,34 @@ namespace XP3.Services
                 _arquivosProcessados++;
 
                 // Normalização de nomes
-                bandName = NormalizarNome(bandName);
-                songTitle = NormalizarNome(songTitle);
+                TimeSpan duration = TimeSpan.Zero;
+                string artistTag = null;
+                string titleTag = null;
+                try
+                {
+                    using (var tfile = TagLib.File.Create(fileInfo.FullName))
+                    {
+                        duration = tfile.Properties.Duration;
+                        artistTag = tfile.Tag.FirstPerformer;
+                        titleTag = tfile.Tag.Title;
+                    }
+                }
+                catch { }
+
+                if (simplificacoesArabesConfirmadas)
+                {
+                    if (ArabicFilenameSimplifier.ContainsArabic(artistTag))
+                        bandName = ArabicFilenameSimplifier.SimplifyText(artistTag) ?? bandName;
+                    if (ArabicFilenameSimplifier.ContainsArabic(titleTag))
+                        songTitle = ArabicFilenameSimplifier.SimplifyText(titleTag) ?? songTitle;
+                    bandName = ArabicFilenameSimplifier.SimplifyText(bandName) ?? bandName;
+                    songTitle = ArabicFilenameSimplifier.SimplifyText(songTitle) ?? songTitle;
+                }
+                else
+                {
+                    bandName = NormalizarNome(bandName);
+                    songTitle = NormalizarNome(songTitle);
+                }
 
                 if (songTitle.StartsWith(bandName, StringComparison.OrdinalIgnoreCase))
                 {
@@ -260,14 +320,6 @@ namespace XP3.Services
 
                 if (string.IsNullOrEmpty(songTitle))
                     songTitle = Path.GetFileNameWithoutExtension(fileInfo.Name);
-
-                TimeSpan duration = TimeSpan.Zero;
-                try
-                {
-                    using (var tfile = TagLib.File.Create(fileInfo.FullName))
-                        duration = tfile.Properties.Duration;
-                }
-                catch { }
 
                 int bandId = _repo.GetOrInsertBand(bandName, paisId);
 
@@ -282,16 +334,38 @@ namespace XP3.Services
                 };
 
                 int newTrackId = _repo.AddTrack(track);
-                _repo.AddTrackToPlaylist(playlistId, newTrackId);
+                ArquivosNovos++;
+                RegistrarDiagnostico(log, $"[SCANNER-IMPORTACAO] Evento=Persistencia TrackId={newTrackId} NovoRegistro=True Resultado=MUSICA_CRIADA CaminhoFinal={fileInfo.FullName}");
+                bool associado = _repo.AddTrackToPlaylist(playlistId, newTrackId);
+                if (!associado)
+                {
+                    FalhasImportacao++;
+                    RegistrarDiagnostico(log, $"[SCANNER-IMPORTACAO] Evento=AssociacaoAEscolher TrackId={newTrackId} ListaId={playlistId} Resultado=FALHA");
+                    return;
+                }
+
+                ArquivosAssociadosAEscolher++;
                 UltimasMusicasInseridas++;
                 _ultimosTrackIdsInseridos.Add(newTrackId);
+                RegistrarDiagnostico(log, $"[SCANNER-IMPORTACAO] Evento=AssociacaoAEscolher TrackId={newTrackId} ListaId={playlistId} Resultado=SUCESSO");
 
                 _logFull.AppendLine($"DB OK: {bandName} | {songTitle} | Cue: {cutIni}s-{cutFim}s");
             }
             catch (Exception ex)
             {
+                FalhasImportacao++;
                 RegistrarLog(log, $"!!! ERRO NO BANCO para '{fileInfo.Name}': {ex.Message}");
+                RegistrarDiagnostico(log, $"[SCANNER-IMPORTACAO] Evento=Falha Etapa=Persistencia Arquivo={fileInfo.FullName} Motivo={ex.Message}");
             }
+        }
+
+        private void ResetarContadores()
+        {
+            ArquivosEncontrados = 0;
+            ArquivosJaExistentes = 0;
+            ArquivosNovos = 0;
+            ArquivosAssociadosAEscolher = 0;
+            FalhasImportacao = 0;
         }
 
         private string NormalizarNome(string nome)
@@ -336,6 +410,12 @@ namespace XP3.Services
             string linha = $"[{timestamp}] {msg}";
             _logFull.AppendLine(linha);
             prog?.Report(msg);
+        }
+
+        private void RegistrarDiagnostico(IProgress<string> prog, string msg)
+        {
+            RegistrarLog(prog, msg);
+            LogService.GravarEventoDiagnostico(msg);
         }
 
         private void SalvarLogEmDisco(string nomeArquivo)

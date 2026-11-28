@@ -33,6 +33,7 @@ namespace XP3.Services
 
         // Voltamos para WaveOutEvent, que é a API mais compatível
         private WaveOutEvent _waveOut;
+        private EventHandler<StoppedEventArgs> _playbackStoppedHandler;
 
         private WaveStream _audioFile;
         private MediaPlayer _mediaPlayer;
@@ -41,10 +42,12 @@ namespace XP3.Services
         private List<Track> _playlist;
         private int _currentIndex = -1;
         private int? _trackIdDaExecucaoCarregada;
+        private long _playbackGeneration;
         private bool _isNextCallInitiated = false;
         private bool _manualNextRequested = false;
         private bool _handlingPlaybackStopped = false;
         private bool _suspensaoDeContextoEmAndamento;
+        private string _ultimoErroInicioReproducao;
         public bool AplicarRegraPularPulado { get; set; } = true;
 
         public event EventHandler<Track> TrackChanged;
@@ -71,6 +74,8 @@ namespace XP3.Services
         public event Action<string> OnStatusCueChanged;
 
         public int CurrentPlaylistId { get; set; } = -1;
+        public bool TemporaryPlaybackContext { get; set; }
+        public bool RepeatPlaylistAtEnd { get; set; } = true;
 
         public TimeSpan CurrentTime => _audioFile?.CurrentTime ?? TimeSpan.Zero;
         public TimeSpan TotalTime => _audioFile?.TotalTime ?? TimeSpan.Zero;
@@ -79,6 +84,8 @@ namespace XP3.Services
         public bool IsPaused => _waveOut?.PlaybackState == PlaybackState.Paused;
         public Track CurrentTrack => (_playlist != null && _currentIndex >= 0 && _currentIndex < _playlist.Count) ? _playlist[_currentIndex] : null;
         public int? CurrentPlaybackTrackId => _audioFile != null ? _trackIdDaExecucaoCarregada : null;
+        public long PlaybackGeneration => _playbackGeneration;
+        public bool ContainsTrackInPlaylist(int trackId) => _playlist != null && _playlist.Any(track => track != null && track.Id == trackId);
 
         // NOVO: Propriedade de controle de volume
         public float Volume
@@ -344,6 +351,32 @@ namespace XP3.Services
             ReconciliarIndiceComTrackEmReproducao("SetPlaylist");
         }
 
+        public bool SincronizarRemocaoNaturalAEscolher(int trackId, List<Track> tracks)
+        {
+            int indiceAnterior = _playlist == null
+                ? -1
+                : _playlist.FindIndex(track => track != null && track.Id == trackId);
+            bool eraFaixaDaExecucao = _trackIdDaExecucaoCarregada == trackId;
+            _playlist = tracks ?? new List<Track>();
+
+            if (_playlist.Count == 0)
+            {
+                _currentIndex = -1;
+            }
+            else if (eraFaixaDaExecucao)
+            {
+                // A próxima faixa ocupa o índice da removida; manter o cursor uma posição antes.
+                _currentIndex = indiceAnterior <= 0 ? -1 : indiceAnterior - 1;
+            }
+            else
+            {
+                ReconciliarIndiceComTrackEmReproducao("AEscolherFimNatural");
+            }
+
+            GravarLog($"[AE-FIM-NATURAL] Evento=IndiceSincronizado TrackId={trackId} IndiceAnterior={indiceAnterior} CurrentIndex={_currentIndex} Quantidade={_playlist.Count} ExecucaoAtual={eraFaixaDaExecucao}");
+            return eraFaixaDaExecucao;
+        }
+
         public bool ReconciliarIndiceComTrackEmReproducao(string origem)
         {
             if (_audioFile == null || !_trackIdDaExecucaoCarregada.HasValue || _playlist == null)
@@ -387,6 +420,7 @@ namespace XP3.Services
         {
             Track track = CurrentTrack;
             GravarLog($"[REMOVE FLOW] Parando player por remocao manual trackId={track?.Id.ToString() ?? "null"} origem={origem}");
+            LogService.GravarEventoDiagnostico($"[AE-REPRODUCAO] Evento=ApagarFaixaAtual TrackId={CurrentPlaybackTrackId?.ToString() ?? "null"} Geracao={_playbackGeneration} Indice={_currentIndex} PosicaoMs={CurrentTime.TotalMilliseconds:0} DuracaoMs={TotalTime.TotalMilliseconds:0} Origem={origem}");
             _fimNaturalDetectado = false;
             _isNextCallInitiated = false;
             _manualNextRequested = false;
@@ -399,6 +433,8 @@ namespace XP3.Services
         private readonly ProgrammingService _progService = new ProgrammingService();
 
         public event EventHandler<int> SolicitarTrocaDePlaylist;
+        public event EventHandler<int> SolicitarRetornoNormalAposFimNatural;
+        public bool RetornoAposFimNaturalEmAndamento { get; private set; }
 
         public void SolicitarTrocaDePlaylistAposFimNatural(int playlistId)
         {
@@ -442,6 +478,9 @@ namespace XP3.Services
 
         private bool ListaAtualEhAEscolher()
         {
+            if (TemporaryPlaybackContext)
+                return false;
+
             try
             {
                 if (_trackRepo == null || CurrentPlaylistId <= 0)
@@ -449,6 +488,21 @@ namespace XP3.Services
 
                 string nomeLista = _trackRepo.GetPlaylistName(CurrentPlaylistId);
                 return string.Equals(nomeLista, "AESCOLHER", StringComparison.OrdinalIgnoreCase);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private bool ListaAtualEhAEscolher(int playlistId)
+        {
+            try
+            {
+                if (_trackRepo == null || playlistId <= 0)
+                    return false;
+
+                return string.Equals(_trackRepo.GetPlaylistName(playlistId), "AESCOLHER", StringComparison.OrdinalIgnoreCase);
             }
             catch
             {
@@ -533,7 +587,7 @@ namespace XP3.Services
             {
                 string caminho = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "debug_audio_log.txt");
                 File.AppendAllText(caminho, $"{DateTime.Now:HH:mm:ss.fff}: {mensagem}{Environment.NewLine}");
-                if (mensagem != null && mensagem.Contains("[INDEX-SYNC]"))
+                if (mensagem != null && (mensagem.Contains("[INDEX-SYNC]") || mensagem.Contains("[AE-FIM-NATURAL]") || mensagem.Contains("[AE-RETORNO-PROGRAMACAO]")))
                     System.Diagnostics.Debug.WriteLine(mensagem);
             }
             catch { }
@@ -626,6 +680,19 @@ namespace XP3.Services
         }
 
         public void Play(int index) => Play(index, false, true); // Atualizar esta linha
+        public bool PlayFromBeginning(int index)
+        {
+            return IniciarReproducao(
+                index,
+                true,
+                true,
+                false,
+                MotivoInicioReproducao.NovaReproducao,
+                TimeSpan.Zero,
+                true,
+                true);
+        }
+
         public void PlayFromPosition(int index, TimeSpan position, bool isUserInitiated, bool resumePlaying)
         {
             ResumeContextFromPosition(index, position, resumePlaying);
@@ -634,6 +701,8 @@ namespace XP3.Services
         public void PlayAutomatico(int index, bool ignorarBloqueio24Horas = false)
         {
             GravarLog($"[PLAY_AUTO] Solicitado index={index}; ignorar24h={ignorarBloqueio24Horas}; aplicarPular={AplicarRegraPularPulado}; playlistCount={_playlist?.Count ?? 0}");
+            Track solicitado = _playlist != null && index >= 0 && index < _playlist.Count ? _playlist[index] : null;
+            LogService.GravarEventoDiagnostico($"[AE-REPRODUCAO] Evento=PlaySolicitado TrackId={solicitado?.Id.ToString() ?? "null"} Geracao={_playbackGeneration + 1} Indice={index} PosicaoMs={CurrentTime.TotalMilliseconds:0} DuracaoMs={TotalTime.TotalMilliseconds:0} Origem=AUTOMATICO");
 
             if (_playlist == null || _playlist.Count == 0)
             {
@@ -659,6 +728,8 @@ namespace XP3.Services
                 pularPuladoJaProcessado,
                 MotivoInicioReproducao.NovaReproducao,
                 TimeSpan.Zero,
+                true,
+                false,
                 true);
         }
 
@@ -668,44 +739,80 @@ namespace XP3.Services
             bool ignorarBloqueio24Horas = false,
             List<Track> playlistAtual = null)
         {
+            return TryPlayTrackById(trackId, indiceVisual, ignorarBloqueio24Horas, playlistAtual, out _);
+        }
+
+        public bool TryPlayTrackById(
+            int trackId,
+            int indiceVisual,
+            bool ignorarBloqueio24Horas,
+            List<Track> playlistAtual,
+            out string motivoFalha)
+        {
+            motivoFalha = null;
             int indiceAntes = _currentIndex;
+            int? trackAnteriorId = CurrentPlaybackTrackId;
+            TimeSpan posicaoAnterior = CurrentTime;
+            bool anteriorEstavaTocando = IsPlaying;
+            bool anteriorEstavaPausado = IsPaused;
             int indiceReal = _playlist == null
                 ? -1
                 : _playlist.FindIndex(track => track != null && track.Id == trackId);
+            Track trackVisual = playlistAtual?.FirstOrDefault(track => track != null && track.Id == trackId);
 
-            if (indiceReal < 0 && playlistAtual != null)
+            if (playlistAtual != null && trackVisual == null)
             {
-                int indiceNaListaAtual = playlistAtual.FindIndex(track => track != null && track.Id == trackId);
-                if (indiceNaListaAtual < 0)
-                {
-                    GravarLog($"[INDEX-SYNC] Origem=DoubleClick TrackId={trackId} IndiceVisual={indiceVisual} IndicePlayerAntes={indiceAntes} IndicePlayerDepois=nao-encontrado");
-                    return false;
-                }
+                motivoFalha = "A música selecionada não está sincronizada com a lista de reprodução.";
+                GravarLog($"[INDEX-SYNC] Origem=DoubleClick TrackId={trackId} IndiceVisual={indiceVisual} IndicePlayerAntes={indiceAntes} IndicePlayerDepois=nao-encontrado Motivo=TrackIdAusenteNaListaVisual");
+                return false;
+            }
 
-                Track trackDaListaAtual = playlistAtual[indiceNaListaAtual];
-                if (trackDaListaAtual == null || string.IsNullOrWhiteSpace(trackDaListaAtual.FilePath) || !File.Exists(trackDaListaAtual.FilePath))
-                {
-                    GravarLog($"[INDEX-SYNC] Origem=DoubleClick TrackId={trackId} IndiceVisual={indiceVisual} IndicePlayerAntes={indiceAntes} IndicePlayerDepois={indiceAntes} Motivo=FaixaInvalida");
-                    return false;
-                }
+            Track trackClicada = trackVisual ?? (indiceReal >= 0 ? _playlist[indiceReal] : null);
+            if (trackClicada == null)
+            {
+                motivoFalha = "A música selecionada não está sincronizada com a lista de reprodução.";
+                GravarLog($"[INDEX-SYNC] Origem=DoubleClick TrackId={trackId} IndiceVisual={indiceVisual} IndicePlayerAntes={indiceAntes} IndicePlayerDepois=nao-encontrado Motivo=TrackIdAusente");
+                return false;
+            }
 
-                // A lista visual so substitui a interna quando a faixa clicada realmente
-                // nao existe nela. Assim evitamos SetPlaylist indiscriminado em todo duplo clique.
-                SetPlaylist(playlistAtual);
-                indiceReal = _playlist.FindIndex(track => track != null && track.Id == trackId);
-                GravarLog($"[INDEX-SYNC] Origem=DoubleClick TrackId={trackId} IndiceVisual={indiceVisual} PlaylistInterna=Sincronizada IndicePlayerDepois={indiceReal}");
+            if (string.IsNullOrWhiteSpace(trackClicada.FilePath) || !File.Exists(trackClicada.FilePath))
+            {
+                motivoFalha = "O arquivo desta música não foi encontrado no caminho cadastrado.";
+                GravarLog($"[INDEX-SYNC] Origem=DoubleClick TrackId={trackId} IndiceVisual={indiceVisual} IndicePlayerAntes={indiceAntes} IndicePlayerDepois={indiceAntes} Motivo=ArquivoAusente Caminho={trackClicada.FilePath ?? ""}");
+                return false;
+            }
+
+            // Abra o arquivo antes de IniciarReproducao, que para o áudio atual.
+            try
+            {
+                using (var leitorValidacao = new MediaFoundationReader(trackClicada.FilePath))
+                {
+                    // Duration cadastrada não é critério de validade; a abertura do decoder é.
+                }
+            }
+            catch (Exception ex)
+            {
+                motivoFalha = "O arquivo foi localizado, mas o player não conseguiu abri-lo: " + ex.Message;
+                GravarLog($"[AE-DUPLO-CLIQUE] Evento=ValidacaoAudio TrackId={trackId} Resultado=FALHA Tipo={ex.GetType().Name} Motivo={ex.Message}");
+                return false;
             }
 
             if (indiceReal < 0)
             {
-                GravarLog($"[INDEX-SYNC] Origem=DoubleClick TrackId={trackId} IndiceVisual={indiceVisual} IndicePlayerAntes={indiceAntes} IndicePlayerDepois=nao-encontrado");
-                return false;
+                SetPlaylist(playlistAtual);
+                indiceReal = _playlist.FindIndex(track => track != null && track.Id == trackId);
+            }
+            else if (trackVisual != null)
+            {
+                // A lista exibida contém a identidade selecionada; atualiza o objeto pelo TrackId,
+                // sem inferir a faixa a partir do índice visual.
+                _playlist[indiceReal] = trackVisual;
             }
 
-            Track trackClicada = _playlist[indiceReal];
-            if (trackClicada == null || string.IsNullOrWhiteSpace(trackClicada.FilePath) || !File.Exists(trackClicada.FilePath))
+            if (indiceReal < 0)
             {
-                GravarLog($"[INDEX-SYNC] Origem=DoubleClick TrackId={trackId} IndiceVisual={indiceVisual} IndicePlayerAntes={indiceAntes} IndicePlayerDepois={indiceAntes} Motivo=FaixaInvalida");
+                motivoFalha = "A música selecionada não está sincronizada com a lista de reprodução.";
+                GravarLog($"[INDEX-SYNC] Origem=DoubleClick TrackId={trackId} IndiceVisual={indiceVisual} IndicePlayerAntes={indiceAntes} IndicePlayerDepois=nao-encontrado Motivo=FalhaAoSincronizarLista");
                 return false;
             }
 
@@ -718,7 +825,38 @@ namespace XP3.Services
                 false,
                 MotivoInicioReproducao.NovaReproducao,
                 TimeSpan.Zero,
+                true,
+                false,
                 true);
+            if (!iniciou && trackAnteriorId.HasValue
+                && (anteriorEstavaTocando || anteriorEstavaPausado)
+                && CurrentPlaybackTrackId != trackAnteriorId)
+            {
+                int indiceAnterior = _playlist == null
+                    ? -1
+                    : _playlist.FindIndex(track => track != null && track.Id == trackAnteriorId.Value);
+                if (indiceAnterior >= 0)
+                {
+                    try
+                    {
+                        Stop();
+                        _currentIndex = indiceAnterior;
+                        bool restaurado = ResumeContextFromTrackId(
+                            trackAnteriorId.Value,
+                            posicaoAnterior,
+                            anteriorEstavaTocando);
+                        GravarLog($"[AE-DUPLO-CLIQUE] Evento=Rollback TrackId={trackAnteriorId.Value} PosicaoMs={posicaoAnterior.TotalMilliseconds:0} Tocando={anteriorEstavaTocando} Restaurado={restaurado}");
+                    }
+                    catch (Exception exRollback)
+                    {
+                        GravarLog($"[AE-DUPLO-CLIQUE] Evento=Rollback TrackId={trackAnteriorId.Value} Restaurado=False Motivo={exRollback.Message}");
+                    }
+                }
+            }
+            if (!iniciou)
+                motivoFalha = string.IsNullOrWhiteSpace(_ultimoErroInicioReproducao)
+                    ? "O player não confirmou o início da música selecionada."
+                    : "O player não conseguiu iniciar o arquivo: " + _ultimoErroInicioReproducao;
 
             bool estadoSincronizado = iniciou &&
                 CurrentPlaybackTrackId == trackId &&
@@ -750,6 +888,31 @@ namespace XP3.Services
 
             GravarLog($"[CONTEXTO] Retomada por TrackId trackId={trackId} index={index}.");
             return ResumeContextFromPosition(index, position, shouldPlay);
+        }
+
+        public bool EnsureStartupPlayback(int expectedTrackId)
+        {
+            if (expectedTrackId <= 0 || _audioFile == null || _waveOut == null
+                || _trackIdDaExecucaoCarregada != expectedTrackId)
+            {
+                GravarLog($"[STARTUP-AUTOPLAY] Evento=Falha Etapa=Confirmacao TrackId={expectedTrackId} Motivo=FaixaNaoCarregadaNoPlayer");
+                return false;
+            }
+
+            try
+            {
+                if (_waveOut.PlaybackState != PlaybackState.Playing)
+                    _waveOut.Play();
+                bool tocando = _waveOut.PlaybackState == PlaybackState.Playing
+                    && CurrentPlaybackTrackId == expectedTrackId;
+                GravarLog($"[STARTUP-AUTOPLAY] Evento=Confirmacao TrackId={expectedTrackId} Sucesso={tocando} Estado={(tocando ? "PLAYING" : _waveOut.PlaybackState.ToString().ToUpperInvariant())}");
+                return tocando;
+            }
+            catch (Exception ex)
+            {
+                GravarLog($"[STARTUP-AUTOPLAY] Evento=Falha Etapa=Play TrackId={expectedTrackId} Motivo={ex.Message}");
+                return false;
+            }
         }
 
         public bool ResumeContextFromPosition(int index, TimeSpan position, bool shouldPlay)
@@ -797,10 +960,12 @@ namespace XP3.Services
 
                 if (_waveOut != null)
                 {
-                    _waveOut.PlaybackStopped -= OnPlaybackStopped;
+                    if (_playbackStoppedHandler != null)
+                        _waveOut.PlaybackStopped -= _playbackStoppedHandler;
                     _waveOut.Stop();
                     _waveOut.Dispose();
                     _waveOut = null;
+                    _playbackStoppedHandler = null;
                 }
 
                 _audioFile.Dispose();
@@ -828,8 +993,11 @@ namespace XP3.Services
             bool pularPuladoJaProcessado,
             MotivoInicioReproducao motivoInicio,
             TimeSpan position,
-            bool shouldPlay)
+            bool shouldPlay,
+            bool iniciarNoInicioAbsoluto = false,
+            bool exigirFaixaExata = false)
         {
+            _ultimoErroInicioReproducao = null;
             bool retomadaContexto = motivoInicio == MotivoInicioReproducao.RetomadaContexto;
             GravarLog($"[PLAY] Solicitado index={index}; ignorar24h={ignorarBloqueio24Horas}; usuario={isUserInitiated}; playlistCount={_playlist?.Count ?? 0}; currentIndex={_currentIndex}");
             if (!retomadaContexto)
@@ -868,6 +1036,18 @@ namespace XP3.Services
                 if (track == null || string.IsNullOrWhiteSpace(track.FilePath) || !File.Exists(track.FilePath))
                 {
                     GravarLog($"[CONTEXTO] Retomada abortada: faixa invalida index={index}.");
+                    return false;
+                }
+            }
+            else if (exigirFaixaExata)
+            {
+                indiceTocavel = index;
+                track = index >= 0 && index < _playlist.Count ? _playlist[index] : null;
+                if (track == null || string.IsNullOrWhiteSpace(track.FilePath) || !File.Exists(track.FilePath))
+                {
+                    motivo = "A faixa selecionada não está disponível no caminho cadastrado.";
+                    _ultimoErroInicioReproducao = motivo;
+                    GravarLog($"[INDEX-SYNC] Origem=DoubleClick TrackId={track?.Id.ToString() ?? "null"} Motivo=FaixaExataIndisponivel");
                     return false;
                 }
             }
@@ -924,7 +1104,9 @@ namespace XP3.Services
             {
                 _historicoRegistradoNestaReproducao = false;
                 _trackIdHistoricoReproducaoAtual = track.Id;
-                _playlistIdHistoricoReproducaoAtual = CurrentPlaylistId > 0 ? (int?)CurrentPlaylistId : null;
+                _playlistIdHistoricoReproducaoAtual = !TemporaryPlaybackContext && CurrentPlaylistId > 0
+                    ? (int?)CurrentPlaylistId
+                    : null;
                 GravarLog($"[HISTORICO FLOW] PLAY_START trackId={track.Id} listaHistorico={(_playlistIdHistoricoReproducaoAtual.HasValue ? _playlistIdHistoricoReproducaoAtual.Value.ToString() : "NULL")}");
             }
 
@@ -935,6 +1117,7 @@ namespace XP3.Services
                 // 1. Leitor
                 var reader = new MediaFoundationReader(track.FilePath);
                 _audioFile = reader;
+                LogService.GravarEventoDiagnostico($"[AE-REPRODUCAO] Evento=CarregamentoAudio TrackId={track.Id} Geracao={_playbackGeneration + 1} DuracaoMs={reader.TotalTime.TotalMilliseconds:0} PosicaoInicialMs={reader.CurrentTime.TotalMilliseconds:0}");
 
                 // --- 2. LÓGICA DO AUTO-CUE ---
                 bool deveExecutarAutoCue = !retomadaContexto && !MusicaJaTemCueDefinido(track);
@@ -978,7 +1161,7 @@ namespace XP3.Services
                     _audioFile.CurrentTime = posicaoSegura;
                     GravarLog($"[CONTEXTO] Posicao retomada requestedMs={position.TotalMilliseconds:0} finalMs={posicaoSegura.TotalMilliseconds:0}.");
                 }
-                else if (track.CutIni > 0)
+                else if (!iniciarNoInicioAbsoluto && track.CutIni > 0)
                 {
                     _audioFile.CurrentTime = TimeSpan.FromSeconds(track.CutIni);
                     GravarLog($"[AUDIO] Saltando para {track.CutIni}s");
@@ -1025,9 +1208,14 @@ namespace XP3.Services
                 _waveOut.Init(finalWaveProvider);
                 GravarLog("WaveOut Init OK.");
 
-                _waveOut.PlaybackStopped += OnPlaybackStopped;
-                _waveOut.Play();
                 _trackIdDaExecucaoCarregada = track.Id;
+                _playbackGeneration++;
+                int trackIdExecucao = track.Id;
+                long geracaoExecucao = _playbackGeneration;
+                _playbackStoppedHandler = (sender, args) => OnPlaybackStopped(sender, args, trackIdExecucao, geracaoExecucao);
+                _waveOut.PlaybackStopped += _playbackStoppedHandler;
+                _waveOut.Play();
+                LogService.GravarEventoDiagnostico($"[AE-REPRODUCAO] Evento=PlayIniciado TrackId={track.Id} Geracao={geracaoExecucao} PosicaoMs={_audioFile.CurrentTime.TotalMilliseconds:0} DuracaoMs={_audioFile.TotalTime.TotalMilliseconds:0}");
                 if (!shouldPlay)
                     _waveOut.Pause();
                 GravarLog("Playback Iniciado.");
@@ -1049,17 +1237,19 @@ namespace XP3.Services
             }
             catch (Exception ex)
             {
+                _ultimoErroInicioReproducao = ex.Message;
                 GravarLog($"ERRO FATAL: {ex.Message}\n{ex.StackTrace}");
                 RegistrarLogErro(track, ex);
 
-                if (!retomadaContexto && ArquivoNaoEncontrado(ex))
+                if (!retomadaContexto && !isUserInitiated && ArquivoNaoEncontrado(ex))
                 {
                     GravarLog($"[AUDIO] Faixa ausente ao abrir. Pulando para a próxima valida.");
                     TocarProximaFaixaValida(_currentIndex + 1);
                     return false;
                 }
 
-                NotificarPlaybackError(track, $"Erro: {ex.Message}");
+                if (!exigirFaixaExata)
+                    NotificarPlaybackError(track, $"Erro: {ex.Message}");
                 return false;
             }
         }
@@ -1077,12 +1267,15 @@ namespace XP3.Services
             {
                 DescartarMedicaoMaxVolAtual("Stop");
                 GravarLog($"[STOP] Solicitado; waveOutState={_waveOut?.PlaybackState.ToString() ?? "null"}; audioFile={_audioFile?.GetType().Name ?? "null"}");
+                LogService.GravarEventoDiagnostico($"[AE-REPRODUCAO] Evento=ParadaAudio TrackId={CurrentPlaybackTrackId?.ToString() ?? "null"} Geracao={_playbackGeneration} PosicaoMs={CurrentTime.TotalMilliseconds:0} DuracaoMs={TotalTime.TotalMilliseconds:0} Origem=Stop Motivo=SOLICITADO");
                 if (_waveOut != null)
                 {
-                    _waveOut.PlaybackStopped -= OnPlaybackStopped;
+                    if (_playbackStoppedHandler != null)
+                        _waveOut.PlaybackStopped -= _playbackStoppedHandler;
                     _waveOut.Stop();
                     _waveOut.Dispose();
                     _waveOut = null;
+                    _playbackStoppedHandler = null;
                 }
                 if (_audioFile != null)
                 {
@@ -1173,10 +1366,19 @@ namespace XP3.Services
             return fimPrevisto > TimeSpan.Zero && _audioFile.CurrentTime >= fimPrevisto - TimeSpan.FromSeconds(2d);
         }
 
-        private void OnPlaybackStopped(object sender, StoppedEventArgs e)
+        private void OnPlaybackStopped(object sender, StoppedEventArgs e, int eventTrackId, long eventGeneration)
         {
             try
             {
+                if (!ReferenceEquals(sender, _waveOut)
+                    || eventGeneration != _playbackGeneration
+                    || _trackIdDaExecucaoCarregada != eventTrackId)
+                {
+                    LogService.GravarEventoDiagnostico($"[AE-REPRODUCAO] Evento=CallbackIgnorado TrackId={eventTrackId} Geracao={eventGeneration} Motivo=GERACAO_ANTIGA TrackIdAtual={_trackIdDaExecucaoCarregada?.ToString() ?? "null"} GeracaoAtual={_playbackGeneration} InstanciaAtual={ReferenceEquals(sender, _waveOut)}");
+                    return;
+                }
+
+                LogService.GravarEventoDiagnostico($"[AE-REPRODUCAO] Evento=PlaybackStopped TrackId={eventTrackId} Geracao={eventGeneration} PosicaoMs={CurrentTime.TotalMilliseconds:0} DuracaoMs={TotalTime.TotalMilliseconds:0} PlaybackState={_waveOut?.PlaybackState.ToString() ?? "null"} Excecao={e.Exception?.GetType().Name ?? "nenhuma"}");
                 if (_suspensaoDeContextoEmAndamento)
                 {
                     GravarLog("[CONTEXTO] PlaybackStopped ignorado durante suspensao tecnica.");
@@ -1219,8 +1421,13 @@ namespace XP3.Services
                         ? TimeSpan.FromSeconds(faixaFinalizada.CutFim)
                         : _audioFile.TotalTime;
 
-                    finishedNaturally = Math.Abs((_audioFile.CurrentTime - intendedEndTime).TotalSeconds) <= 1;
-                    GravarLog($"[STOPPED] Faixa={faixaFinalizada.Id}; atual={_audioFile.CurrentTime}; fimPrevisto={intendedEndTime}; natural={finishedNaturally}; next={_isNextCallInitiated}");
+                    bool terminouNoPontoEsperado = Math.Abs((_audioFile.CurrentTime - intendedEndTime).TotalSeconds) <= 1;
+                    bool fimNaturalDeCorteAutomatico = faixaFinalizada.CutFim > 0
+                        && terminouNoPontoEsperado
+                        && _isNextCallInitiated
+                        && !_manualNextRequested;
+                    finishedNaturally = e.Exception == null && (fimNaturalFinal || fimNaturalDeCorteAutomatico);
+                    GravarLog($"[STOPPED] Faixa={faixaFinalizada.Id}; atual={_audioFile.CurrentTime}; fimPrevisto={intendedEndTime}; natural={finishedNaturally}; naturalDetectado={fimNaturalFinal}; corteAutomatico={fimNaturalDeCorteAutomatico}; next={_isNextCallInitiated}; manualNext={_manualNextRequested}");
 
                     if (finishedNaturally)
                     {
@@ -1259,18 +1466,36 @@ namespace XP3.Services
                 // GATILHO DA PROGRAMAÇÃO (Requisito 2.1)
                 if (finishedNaturally && ListaAtualEhAEscolher() && !ExisteProximaFaixaValidaSemWrap())
                 {
-                    var todasProgramacoesAEscolher = _progRepo.ListarProgramacao();
-                    int? idPlaylistProgramadaAEscolher = _progService.SugerirPlaylistPorHorario(todasProgramacoesAEscolher);
+                    int? idPlaylistProgramadaAEscolher = _programacaoAtiva
+                        ? ObterPlaylistProgramadaAtual()
+                        : null;
+                    if (idPlaylistProgramadaAEscolher.HasValue && ListaAtualEhAEscolher(idPlaylistProgramadaAEscolher.Value))
+                        idPlaylistProgramadaAEscolher = null;
 
                     if (idPlaylistProgramadaAEscolher.HasValue && idPlaylistProgramadaAEscolher.Value != CurrentPlaylistId)
                     {
                         GravarLog($"[AESCOLHER] Fim natural detectado. Carregando lista programada {idPlaylistProgramadaAEscolher.Value} mesmo com programação {(_programacaoAtiva ? "LIGADA" : "DESLIGADA")}.");
-                        NotificarTrocaPlaylist(idPlaylistProgramadaAEscolher.Value);
+                        GravarLog($"[AE-FIM-NATURAL] Evento=Avanco ExisteProximaElegivel=False Motivo=FimSequencia TrackId={faixaFinalizada?.Id.ToString() ?? "null"}");
+                        GravarLog($"[AE-RETORNO-PROGRAMACAO] Evento=Decisao ProgramacaoAtiva={_programacaoAtiva} PlaylistProgramadaAgora={idPlaylistProgramadaAEscolher.Value} PlaylistOrigem={CurrentPlaylistId}");
+                        bool retornoSolicitado = NotificarRetornoNormalAposFimNatural(idPlaylistProgramadaAEscolher.Value);
                         _handlingPlaybackStopped = false;
+                        if (!retornoSolicitado)
+                            GravarLog("[AE-RETORNO-PROGRAMACAO] Evento=Falha Etapa=Solicitacao Motivo=EventoSemAssinante");
                         return;
                     }
 
-                    GravarLog("[AESCOLHER] Fim natural detectado, mas nenhuma lista programada diferente foi encontrada.");
+                    GravarLog($"[AE-FIM-NATURAL] Evento=Avanco ExisteProximaElegivel=False Motivo=FimSequencia TrackId={faixaFinalizada?.Id.ToString() ?? "null"}");
+                    GravarLog($"[AE-RETORNO-PROGRAMACAO] Evento=Decisao ProgramacaoAtiva={_programacaoAtiva} PlaylistProgramadaAgora=null PlaylistOrigem={CurrentPlaylistId}");
+                    bool retornoSolicitadoSemProgramacao = NotificarRetornoNormalAposFimNatural(null);
+                    _handlingPlaybackStopped = false;
+                    if (!retornoSolicitadoSemProgramacao)
+                    {
+                        string motivoSemDestino = _playlist == null || _playlist.Count == 0
+                            ? "AEscolher ficou sem músicas e não há playlist normal programada para continuar."
+                            : "Não há próxima faixa elegível na AEscolher nem playlist normal programada.";
+                        GravarLog($"[AE-RETORNO-PROGRAMACAO] Evento=Falha Etapa=Destino Motivo={motivoSemDestino}");
+                        NotificarPlaybackError(null, motivoSemDestino);
+                    }
                     return;
                 }
 
@@ -1384,6 +1609,9 @@ namespace XP3.Services
                 if (track == null || string.IsNullOrWhiteSpace(track.FilePath) || !File.Exists(track.FilePath))
                     continue;
 
+                if (track.LastPlayedAt.HasValue && track.LastPlayedAt.Value > DateTime.Now.AddHours(-24))
+                    continue;
+
                 if (DevePularPorPularPulado(track))
                     continue;
 
@@ -1455,6 +1683,12 @@ namespace XP3.Services
             }
 
             int total = _playlist.Count;
+            if (!RepeatPlaylistAtEnd && indiceInicial >= total)
+            {
+                GravarLog("[NEXT] Fim da lista temporária; repetição desativada.");
+                Stop();
+                return false;
+            }
             int inicio = indiceInicial < 0 ? 0 : indiceInicial % total;
 
             for (int i = 0; i < total; i++)
@@ -1504,6 +1738,12 @@ namespace XP3.Services
             }
 
             int total = _playlist.Count;
+            if (!RepeatPlaylistAtEnd && indiceInicial >= total)
+            {
+                GravarLog("[NEXT] Fim da lista temporária; repetição desativada.");
+                Stop();
+                return;
+            }
             int inicio = indiceInicial < 0 ? 0 : indiceInicial % total;
             GravarLog($"[PULAR FLOW] Inicio busca startIndex={indiceInicial} count={total} aplicar={AplicarRegraPularPulado}");
 
@@ -2063,6 +2303,39 @@ namespace XP3.Services
         {
             try { SolicitarTrocaDePlaylist?.Invoke(this, playlistId); }
             catch (Exception ex) { GravarLog($"Erro em SolicitarTrocaDePlaylist: {ex.Message}"); }
+        }
+
+        private bool NotificarRetornoNormalAposFimNatural(int? playlistId)
+        {
+            RetornoAposFimNaturalEmAndamento = true;
+            try
+            {
+                if (playlistId.HasValue && playlistId.Value > 0)
+                {
+                    GravarLog($"[AE-RETORNO-PROGRAMACAO] Evento=Transicao DestinoPlaylistId={playlistId.Value} Modo=ReproducaoNormal");
+                    if (SolicitarTrocaDePlaylist == null)
+                        return false;
+
+                    NotificarTrocaPlaylist(playlistId.Value);
+                    return true;
+                }
+
+                GravarLog("[AE-RETORNO-PROGRAMACAO] Evento=Transicao DestinoPlaylistId=null Modo=FallbackNormal");
+                if (SolicitarRetornoNormalAposFimNatural == null)
+                    return false;
+
+                SolicitarRetornoNormalAposFimNatural.Invoke(this, 0);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                GravarLog($"[AE-RETORNO-PROGRAMACAO] Evento=Falha Etapa=Transicao Motivo={ex.Message}");
+                return false;
+            }
+            finally
+            {
+                RetornoAposFimNaturalEmAndamento = false;
+            }
         }
 
         public void AdicionarParaApagarDepois(string caminho, string banda)

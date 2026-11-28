@@ -19,8 +19,10 @@ namespace XP3.Forms
         private readonly IniFileService _iniService;
         private List<Pais> _paises = new List<Pais>();
         private bool _aplicandoAutocomplete;
+        private bool _simplificacoesArabesConfirmadas;
 
         public int UltimasMusicasInseridas => _scanner?.UltimasMusicasInseridas ?? 0;
+        public int UltimasMusicasAssociadasAEscolher => _scanner?.ArquivosAssociadosAEscolher ?? 0;
         public IReadOnlyList<int> UltimosTrackIdsInseridos => _scanner?.UltimosTrackIdsInseridos ?? Array.Empty<int>();
 
         public ScannerForm()
@@ -313,12 +315,18 @@ namespace XP3.Forms
 
                     btnSelectFolder.Enabled = false;
                     btnOkClose.Enabled = false;
+                    txtLog.Clear();
+                    progressBar1.Value = 0;
+                    LogService.GravarEventoDiagnostico($"[SCANNER-IMPORTACAO] Evento=Inicio Pasta={pastaOrigem} DeteccaoArabe=AUTOMATICA");
+
+                    if (!PrepararSimplificacaoAutomatica(pastaOrigem))
+                    {
+                        btnSelectFolder.Enabled = true;
+                        return;
+                    }
 
                     _trackRepo.GetOrCreatePlaylist("AEscolher");
                     int? paisId = ObterPaisSelecionadoOuDigitado();
-
-                    txtLog.Clear();
-                    progressBar1.Value = 0;
 
                     try
                     {
@@ -333,7 +341,8 @@ namespace XP3.Forms
                             AppendLog(">>> MODO IMPORTAÇÃO: Movimentando arquivos...");
 
                             // Executa a importação
-                            await Task.Run(() => _scanner.ImportarEscanear(pastaOrigem, pastaBase, progress, log, paisId));
+                            bool confirmadas = _simplificacoesArabesConfirmadas;
+                            await Task.Run(() => _scanner.ImportarEscanear(pastaOrigem, pastaBase, progress, log, paisId, confirmadas));
 
                             // --- LÓGICA DE LIMPEZA ---
                             // Como terminou o await, tentamos apagar a pasta de origem (BandaX) que agora deve estar vazia
@@ -342,7 +351,8 @@ namespace XP3.Forms
                         else
                         {
                             AppendLog(">>> MODO ESCANEAMENTO: Atualizando banco local...");
-                            await Task.Run(() => _scanner.ScanFolder(pastaOrigem, progress, log, paisId));
+                            bool confirmadas = _simplificacoesArabesConfirmadas;
+                            await Task.Run(() => _scanner.ScanFolder(pastaOrigem, progress, log, paisId, confirmadas));
                         }
 
                         SalvarUltimoPaisUtilizado(paisId);
@@ -359,6 +369,47 @@ namespace XP3.Forms
                         btnOkClose.Enabled = true;
                     }
                 }
+            }
+        }
+
+        private bool PrepararSimplificacaoAutomatica(string pastaOrigem)
+        {
+            _simplificacoesArabesConfirmadas = false;
+
+            try
+            {
+                var preview = ArabicFilenameSimplifier.CreatePreview(pastaOrigem, _trackRepo.ExistePorCaminho);
+                if (preview.Count == 0)
+                {
+                    AppendLog("[NOME-ARABE] Nenhum arquivo com escrita árabe foi encontrado.");
+                    LogService.GravarEventoDiagnostico($"[SCANNER-NOME-ARABE] Evento=Previa Pasta={pastaOrigem} Quantidade=0 Status=SEM_ARABE");
+                    return true;
+                }
+
+                using (var dialogo = new ArabicRenamePreviewForm(preview))
+                {
+                    if (dialogo.ShowDialog(this) != DialogResult.OK)
+                    {
+                        AppendLog("[NOME-ARABE] Operação cancelada. Nenhum arquivo foi renomeado.");
+                        LogService.GravarEventoDiagnostico($"[SCANNER-NOME-ARABE] Evento=Previa Pasta={pastaOrigem} Status=CANCELADA");
+                        return false;
+                    }
+                }
+
+                ArabicRenameExecutionSummary summary = ArabicFilenameSimplifier.Execute(preview, _trackRepo.ExistePorCaminho);
+                _simplificacoesArabesConfirmadas = true;
+                AppendLog($"[NOME-ARABE] Renomeados: {summary.Renamed}; Mantidos: {summary.Kept}; Ignorados: {summary.Ignored}; Falhas: {summary.Failures}.");
+                LogService.GravarEventoDiagnostico($"[SCANNER-NOME-ARABE] Evento=Renomeacao Pasta={pastaOrigem} Renomeados={summary.Renamed} Mantidos={summary.Kept} Ignorados={summary.Ignored} Falhas={summary.Failures}");
+                foreach (string failure in summary.FailureDetails)
+                    AppendLog("[NOME-ARABE] FALHA: " + failure);
+
+                return true;
+            }
+            catch (Exception ex)
+            {
+                AppendLog("[NOME-ARABE] Falha ao preparar a prévia: " + ex.Message);
+                MessageBox.Show(this, "Não foi possível preparar a simplificação dos nomes. Nenhum arquivo foi renomeado.", "Scanner", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return false;
             }
         }
 

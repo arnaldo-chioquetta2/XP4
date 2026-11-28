@@ -76,6 +76,7 @@
             this.chkPaisDesconhecido.UseVisualStyleBackColor = true;
             this.chkPaisDesconhecido.CheckedChanged += new System.EventHandler(this.chkPaisDesconhecido_CheckedChanged);
             //
+            //
             // progressBar1
             // 
             this.progressBar1.Anchor = ((System.Windows.Forms.AnchorStyles)(((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Left) 

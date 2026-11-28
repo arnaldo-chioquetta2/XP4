@@ -94,7 +94,7 @@ namespace XP3.Data
 
                 using (var cmd = conn.CreateCommand())
                 {
-                    cmd.CommandText = "SELECT ID, Pais FROM Banda WHERE Nome = @name";
+                    cmd.CommandText = "SELECT ID, Pais FROM Banda WHERE TRIM(Nome) = TRIM(@name) COLLATE NOCASE";
                     cmd.Parameters.AddWithValue("@name", bandName);
                     using (var reader = cmd.ExecuteReader())
                     {
@@ -242,7 +242,7 @@ namespace XP3.Data
             }
         }
 
-        public void AddTrackToPlaylist(int playlistId, int trackId)
+        public bool AddTrackToPlaylist(int playlistId, int trackId)
         {
             using (var conn = Database.GetConnection())
             {
@@ -254,7 +254,7 @@ namespace XP3.Data
                 {
                     checkCmd.Parameters.AddWithValue("@lista", playlistId);
                     checkCmd.Parameters.AddWithValue("@musica", trackId);
-                    if (Convert.ToInt32(checkCmd.ExecuteScalar()) > 0) return;
+                    if (Convert.ToInt32(checkCmd.ExecuteScalar()) > 0) return true;
                 }
 
                 using (var cmd = conn.CreateCommand())
@@ -263,7 +263,12 @@ namespace XP3.Data
                                         VALUES (@lista, @musica, 0, 0)";
                     cmd.Parameters.AddWithValue("@lista", playlistId);
                     cmd.Parameters.AddWithValue("@musica", trackId);
-                    try { cmd.ExecuteNonQuery(); } catch { }
+                    try { return cmd.ExecuteNonQuery() > 0; }
+                    catch (Exception ex)
+                    {
+                        Debug.WriteLine($"[REPO] Falha ao associar Musica={trackId} Lista={playlistId}: {ex.Message}");
+                        return false;
+                    }
                 }
             }
         }
@@ -947,6 +952,20 @@ namespace XP3.Data
                 }
             }
             return null;
+        }
+
+        public bool ExisteVinculoMusicaLista(int trackId, int playlistId)
+        {
+            using (var conn = Database.GetConnection())
+            {
+                conn.Open();
+                using (var cmd = new SQLiteCommand("SELECT COUNT(1) FROM LisMus WHERE Musica = @musica AND Lista = @lista", conn))
+                {
+                    cmd.Parameters.AddWithValue("@musica", trackId);
+                    cmd.Parameters.AddWithValue("@lista", playlistId);
+                    return Convert.ToInt32(cmd.ExecuteScalar()) > 0;
+                }
+            }
         }
 
         public void AtualizarEqualizacaoMusica(int musicaId, int presetId, bool ativa)
@@ -1733,6 +1752,83 @@ VALUES (@musica, @dataHora, @lista, 'RUNTIME');", connection, transaction))
             return tracks;
         }
 
+        public List<Track> GetTracksByPaisId(int paisId)
+        {
+            var tracks = new List<Track>();
+            const string sql = @"SELECT DISTINCT
+                    m.ID, m.Nome, m.Lugar, m.Tempo,
+                    b.ID AS BandId, b.Nome AS BandName, b.Pais AS PaisId, p.Nome AS PaisNome,
+                    m.CutIni, m.CutFim, m.VideoPath,
+                    COALESCE(m.Equalizacao, 0), COALESCE(m.EqualizacaoAtiva, 1),
+                    COALESCE(m.EqMus0, 0), COALESCE(m.EqMus1, 0), COALESCE(m.EqMus2, 0),
+                    COALESCE(m.EqMus3, 0), COALESCE(m.EqMus4, 0), COALESCE(m.EqMus5, 0),
+                    COALESCE(m.EqMus6, 0), COALESCE(m.EqMus7, 0), COALESCE(m.EqMus8, 0),
+                    COALESCE(m.EqMus9, 0), COALESCE(m.Vez, 0), COALESCE(m.Pular, 0),
+                    COALESCE(m.Pulado, 0), m.MaxVol, m.TocadoEmG, m.LoudnessLufs,
+                    m.TruePeakDb, m.LoudnessAnalysisVersion, m.LoudnessAnalyzedAt
+                FROM Musica m
+                INNER JOIN Banda b ON m.Banda = b.ID
+                LEFT JOIN Pais p ON b.Pais = p.ID
+                WHERE b.Pais = @paisId
+                ORDER BY b.Nome COLLATE NOCASE, m.Nome COLLATE NOCASE";
+
+            try
+            {
+                using (var conn = Database.GetConnection())
+                {
+                    conn.Open();
+                    using (var cmd = new SQLiteCommand(sql, conn))
+                    {
+                        cmd.Parameters.AddWithValue("@paisId", paisId);
+                        using (var reader = cmd.ExecuteReader())
+                        {
+                            while (reader.Read())
+                            {
+                                var track = new Track
+                                {
+                                    Id = reader.GetInt32(0),
+                                    Title = reader.IsDBNull(1) ? "Sem Título" : reader.GetString(1),
+                                    FilePath = reader.IsDBNull(2) ? string.Empty : reader.GetString(2),
+                                    BandId = reader.IsDBNull(4) ? 0 : reader.GetInt32(4),
+                                    BandName = reader.IsDBNull(5) ? "Desconhecida" : reader.GetString(5),
+                                    PaisId = reader.IsDBNull(6) ? (int?)null : reader.GetInt32(6),
+                                    PaisNome = reader.IsDBNull(7) ? null : reader.GetString(7),
+                                    CutIni = reader.IsDBNull(8) ? -1 : Convert.ToInt32(reader["CutIni"]),
+                                    CutFim = reader.IsDBNull(9) ? -1 : Convert.ToInt32(reader["CutFim"]),
+                                    VideoPath = reader.IsDBNull(10) ? null : reader.GetString(10),
+                                    EqualizacaoPresetId = Convert.ToInt32(reader[11]),
+                                    EqualizacaoAtiva = Convert.ToInt32(reader[12]) != 0,
+                                    Vez = Convert.ToInt32(reader[23]),
+                                    Pular = Convert.ToInt32(reader[24]),
+                                    Pulado = Convert.ToInt32(reader[25]),
+                                    MaxVol = NormalizarMaxVolNullable(LerDoubleNullable(reader, "MaxVol")),
+                                    LastPlayedAt = LerDataHora(reader["TocadoEmG"]),
+                                    LoudnessLufs = LerDoubleNullable(reader, "LoudnessLufs"),
+                                    TruePeakDb = LerDoubleNullable(reader, "TruePeakDb"),
+                                    LoudnessAnalysisVersion = LerIntNullable(reader, "LoudnessAnalysisVersion"),
+                                    LoudnessAnalyzedAt = LerDataHora(reader["LoudnessAnalyzedAt"])
+                                };
+                                string duration = reader.IsDBNull(3) ? string.Empty : reader.GetString(3);
+                                if (TimeSpan.TryParse(duration, out TimeSpan parsedDuration))
+                                    track.Duration = parsedDuration;
+
+                                track.EqualizacaoBandas = Enumerable.Range(0, 10)
+                                    .Select(index => Convert.ToInt32(reader[13 + index]))
+                                    .ToArray();
+                                tracks.Add(track);
+                            }
+                        }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"[REPO_ERRO] GetTracksByPaisId paisId={paisId}: {ex.Message}");
+            }
+
+            return tracks;
+        }
+
         public HashSet<int> GetTrackIdsByPlaylist(int playlistId)
         {
             var ids = new HashSet<int>();
@@ -1866,6 +1962,48 @@ VALUES (@musica, @dataHora, @lista, 'RUNTIME');", connection, transaction))
                 }
             }
             return list;
+        }
+
+        public List<Playlist> GetPlaylistsNormaisByMusicaId(int musicaId, int aEscolherId)
+        {
+            var list = new List<Playlist>();
+            using (var conn = Database.GetConnection())
+            {
+                conn.Open();
+                const string sql = @"SELECT DISTINCT l.ID, l.Nome
+                                     FROM Lista l
+                                     JOIN LisMus lm ON lm.Lista = l.ID
+                                     WHERE lm.Musica = @musicaId
+                                       AND l.ID <> @aEscolherId
+                                       AND UPPER(TRIM(COALESCE(l.Nome, ''))) <> 'AESCOLHER'
+                                     ORDER BY l.ID";
+                using (var cmd = new SQLiteCommand(sql, conn))
+                {
+                    cmd.Parameters.AddWithValue("@musicaId", musicaId);
+                    cmd.Parameters.AddWithValue("@aEscolherId", aEscolherId);
+                    using (var reader = cmd.ExecuteReader())
+                    {
+                        while (reader.Read())
+                            list.Add(new Playlist { Id = reader.GetInt32(0), Name = reader.GetString(1) });
+                    }
+                }
+            }
+            return list;
+        }
+
+        public bool RemoverVinculoMusicaDaListaSeExistir(int musicaId, int listaId)
+        {
+            using (var conn = Database.GetConnection())
+            {
+                conn.Open();
+                using (var cmd = new SQLiteCommand(
+                    "DELETE FROM LisMus WHERE Musica = @musicaId AND Lista = @listaId", conn))
+                {
+                    cmd.Parameters.AddWithValue("@musicaId", musicaId);
+                    cmd.Parameters.AddWithValue("@listaId", listaId);
+                    return cmd.ExecuteNonQuery() > 0;
+                }
+            }
         }
 
         public bool TrackEstaEmMaisDeUmaLista(int trackId)

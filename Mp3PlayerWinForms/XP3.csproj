@@ -199,6 +199,9 @@
     <Compile Include="Forms\ScannerForm.cs">
       <SubType>Form</SubType>
     </Compile>
+    <Compile Include="Forms\ArabicRenamePreviewForm.cs">
+      <SubType>Form</SubType>
+    </Compile>
     <Compile Include="Forms\ScannerForm.Designer.cs">
       <DependentUpon>ScannerForm.cs</DependentUpon>
     </Compile>
@@ -256,13 +259,16 @@
       <SubType>UserControl</SubType>
     </Compile>
     <Compile Include="Models\Track.cs" />
+    <Compile Include="Models\AEscolherEvaluationState.cs" />
     <Compile Include="Models\LoudnessAnalysisResult.cs" />
     <Compile Include="Models\Band.cs" />
     <Compile Include="Models\Playlist.cs" />
     <Compile Include="Data\Database.cs" />
     <Compile Include="Data\TrackRepository.cs" />
     <Compile Include="Services\AudioPlayerService.cs" />
+    <Compile Include="Services\AEscolherRoundStore.cs" />
     <Compile Include="Services\FolderScannerService.cs.cs" />
+    <Compile Include="Services\ArabicFilenameSimplifier.cs" />
     <Compile Include="Services\IniFileService.cs" />
     <Compile Include="Services\GlobalHotkeyService.cs" />
     <Compile Include="Services\KeyPollingService.cs" />
